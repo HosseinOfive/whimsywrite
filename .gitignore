@@ -1,0 +1,30 @@
+# ── Environment / secrets ────────────────────────────────────
+.env
+*.env
+!.env.example
+
+# ── Python ───────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# ── Node / Next.js ───────────────────────────────────────────
+node_modules/
+.next/
+out/
+
+# ── Generated data / artifacts ───────────────────────────────
+audio/
+*.mp3
+postgres_data/
+redis_data/
+prometheus_data/
+grafana_data/
+
+# ── Editor / OS ──────────────────────────────────────────────
+.vscode/
+.idea/
+.DS_Store
