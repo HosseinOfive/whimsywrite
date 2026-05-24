@@ -1,0 +1,10 @@
+# Normalize line endings: store everything as LF inside the repo.
+# Git converts to your OS on checkout, but the committed version is always LF.
+* text=auto eol=lf
+
+# Files that MUST stay LF — these break in Linux containers with CRLF.
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
