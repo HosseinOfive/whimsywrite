@@ -3,6 +3,7 @@ from ..database import get_pool
 from ..models.user import UserRegister, UserPublic
 from ..services.security import hash_password, verify_password, create_access_token
 from ..models.user import UserRegister, UserLogin, UserPublic
+from ..middleware.rbac import require_tier
 from ..middleware.auth import get_current_user, CurrentUser
 
 router = APIRouter()
@@ -47,3 +48,9 @@ async def register(data: UserRegister):
 @router.get("/me")
 async def me(current_user: CurrentUser = Depends(get_current_user)):
     return {"user_id": current_user.id, "tier": current_user.tier}
+
+
+
+@router.get("/premium-test")
+async def premium_test(current_user: CurrentUser = Depends(require_tier("premium"))):
+    return {"message": "You have premium access", "tier": current_user.tier}
