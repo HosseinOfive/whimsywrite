@@ -11,6 +11,8 @@ class Settings:
     JWT_SECRET = os.getenv("JWT_SECRET", "dev_secret_change_me")
     JWT_EXPIRY_HOURS = int(os.getenv("JWT_EXPIRY_HOURS", "24"))
 
+    OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+
     @property
     def database_url(self):
         return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"

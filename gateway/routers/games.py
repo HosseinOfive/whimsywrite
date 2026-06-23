@@ -1,0 +1,177 @@
+# gateway/routers/games.py
+"""
+Game routes. Phase 2: create a game, then play turns through it.
+"""
+from fastapi import APIRouter, Depends, HTTPException
+
+from gateway.database import get_pool
+from gateway.middleware.auth import get_current_user, CurrentUser
+from gateway.models.game import GameCreate
+from gateway.orchestrator.state import StoryState
+from gateway.orchestrator.story import generate_story_turn
+from gateway.models.game import GameCreate, TurnSubmit
+
+
+router = APIRouter()
+
+# Spec Section 5: concurrent ACTIVE games allowed per tier.
+# admin is effectively unlimited; we use a large sentinel rather than
+# special-casing None everywhere.
+CONCURRENT_GAME_LIMIT = {"free": 1, "premium": 5, "admin": 9999}
+
+
+@router.post("/new")
+async def create_game(
+    payload: GameCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """
+    Create a new story session for the logged-in user.
+    Enforces the per-tier concurrent active-game limit, then creates
+    BOTH the game row and its companion agent_states row in one transaction.
+    """
+    pool = get_pool()
+
+    async with pool.acquire() as conn:
+        # --- Enforce concurrent-game limit ---
+        limit = CONCURRENT_GAME_LIMIT.get(current_user.tier, 1)
+        active_count = await conn.fetchval(
+            "SELECT COUNT(*) FROM games WHERE user_id = $1 AND status = 'active'",
+            current_user.id,
+        )
+        if active_count >= limit:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Your tier ({current_user.tier}) allows {limit} active game(s). "
+                       f"Finish or end one before starting another.",
+            )
+
+        # --- Validate the genre exists ---
+        genre = await conn.fetchrow(
+            "SELECT id, name FROM genres WHERE id = $1", payload.genre_id
+        )
+        if not genre:
+            raise HTTPException(status_code=404, detail="Genre not found.")
+
+        # --- Create game + agent_states together, atomically ---
+        # If the second insert fails, the transaction rolls back the first.
+        # We never want a game with no agent_state to load on turn 1.
+        async with conn.transaction():
+            game = await conn.fetchrow(
+                """
+                INSERT INTO games (user_id, genre_id, title)
+                VALUES ($1, $2, $3)
+                RETURNING id, title, progress, status
+                """,
+                current_user.id, payload.genre_id, payload.title,
+            )
+            await conn.execute(
+                "INSERT INTO agent_states (game_id) VALUES ($1)",
+                game["id"],
+            )
+
+    return {
+        "game_id": str(game["id"]),
+        "title": game["title"],
+        "genre": genre["name"],
+        "progress": game["progress"],
+        "status": game["status"],
+    }
+
+@router.post("/{game_id}/turn")
+async def submit_turn(
+    game_id: str,
+    payload: TurnSubmit,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """
+    The core loop. Load state -> generate next beat -> persist -> return.
+    """
+    pool = get_pool()
+
+    async with pool.acquire() as conn:
+        # --- Load game, verify ownership + active status, get genre name ---
+        game = await conn.fetchrow(
+            """
+            SELECT g.id, g.progress, g.status, ge.name AS genre_name
+            FROM games g
+            JOIN genres ge ON ge.id = g.genre_id
+            WHERE g.id = $1 AND g.user_id = $2
+            """,
+            game_id, current_user.id,
+        )
+        if not game:
+            # Either the game doesn't exist OR it isn't this user's.
+            # We return the same 404 for both -- never reveal that a game
+            # exists but belongs to someone else (same anti-enumeration
+            # instinct as the login route).
+            raise HTTPException(status_code=404, detail="Game not found.")
+        if game["status"] == "ended":
+            raise HTTPException(status_code=400, detail="This story has already ended.")
+
+        # --- Load the companion agent_state ---
+        agent_state = await conn.fetchrow(
+            "SELECT world_facts, characters, turn_count FROM agent_states WHERE game_id = $1",
+            game_id,
+        )
+
+        # --- Assemble the StoryState the engine expects ---
+        # asyncpg returns JSONB columns as strings; parse them into Python.
+        import json
+        state: StoryState = {
+            "user_choice": payload.choice,
+            "genre": game["genre_name"],
+            "user_tier": current_user.tier,
+            "game_id": game_id,
+            "world_facts": json.loads(agent_state["world_facts"]),
+            "characters": json.loads(agent_state["characters"]),
+            "turn_count": agent_state["turn_count"],
+            "progress": game["progress"],
+            "retrieved_lore": [],
+            "story_segment": "",
+            "choices": [],
+            "progress_delta": 0,
+            "should_end": False,
+            "ending_summary": None,
+        }
+
+    # --- Generate the next beat (outside the connection; it's a slow network
+    #     call and we don't want to hold a DB connection while we wait) ---
+    result = await generate_story_turn(state)
+
+    new_progress = min(state["progress"] + result["progress_delta"], 100)
+    new_turn_number = state["turn_count"] + 1
+    should_end = new_progress >= 100
+
+    # --- Persist everything atomically ---
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            turn = await conn.fetchrow(
+                """
+                INSERT INTO turns
+                    (game_id, turn_number, user_choice, story_segment, choices, progress_delta)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                RETURNING id
+                """,
+                game_id, new_turn_number,
+                payload.choice or None,           # opening turn stores NULL, not ""
+                result["story_segment"],
+                json.dumps(result["choices"]),    # list -> JSONB
+                result["progress_delta"],
+            )
+            await conn.execute(
+                "UPDATE games SET progress = $1, status = $2, updated_at = NOW() WHERE id = $3",
+                new_progress, "ended" if should_end else "active", game_id,
+            )
+            await conn.execute(
+                "UPDATE agent_states SET turn_count = $1, updated_at = NOW() WHERE game_id = $2",
+                new_turn_number, game_id,
+            )
+
+    return {
+        "turn_id": str(turn["id"]),
+        "story_segment": result["story_segment"],
+        "choices": result["choices"],
+        "progress": new_progress,
+        "should_end": should_end,
+    }

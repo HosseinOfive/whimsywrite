@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from .database import connect_db, disconnect_db, get_pool
 from .routers import auth
-
+from gateway.routers import games
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -25,3 +25,5 @@ async def db_test():
     async with pool.acquire() as conn:
         result = await conn.fetchval("SELECT COUNT(*) FROM users")
     return {"database": "connected", "user_count": result}
+
+app.include_router(games.router, prefix="/games", tags=["games"])
