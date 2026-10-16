@@ -23,6 +23,17 @@ async def main() -> None:
             "check_ending", {"progress": 105, "turn_count": 7, "max_turns": 10}
         )
         print("progress 105, turn 7/10 ->", result.structured_content)
-
+        result = await client.call_tool(
+                "generate_story",
+            {
+                "genre": "cyberpunk",
+                "user_choice": "",
+                "progress": 0,
+                "world_facts": [],
+                "characters": [],
+                "retrieved_lore": [],
+            },
+        )
+        print("generate_story ->", result.structured_content)
 
 asyncio.run(main())

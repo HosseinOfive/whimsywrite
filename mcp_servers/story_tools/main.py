@@ -1,9 +1,103 @@
 """story_tools — MCP server for story generation (port 9001)."""
+import json
 import os
+from pathlib import Path
 
+from dotenv import load_dotenv
 from mcp.server import MCPServer
+from openai import AsyncOpenAI
+from pydantic import BaseModel
+
+# Load .env from the PROJECT ROOT, located relative to this file
+# (parents: [0]=story_tools, [1]=mcp_servers, [2]=project root).
+# Works no matter which folder you launch from. In Docker there's no
+# .env file; this silently does nothing and compose injects the env vars.
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
+# --- Tunable constants (loosened for testing; spec values in comments) ---
+SEGMENT_WORDS = "60-90 words"      # spec: "150-200 words"
+PROGRESS_MIN = 12                  # spec: 5
+PROGRESS_MAX = 25                  # spec: 15
 
 mcp = MCPServer("story-tools")
+
+# One client per process, created once and reused (same reasoning as before).
+# Reads OPENAI_API_KEY from the environment; fails loudly at startup if missing.
+client = AsyncOpenAI()
+
+
+class StoryOutput(BaseModel):
+    """The contract for one generated story beat."""
+    story_segment: str
+    choices: list[str]
+    progress_delta: int
+
+
+def _build_system_prompt(
+    genre: str,
+    world_facts: list[str],
+    characters: list[dict],
+    retrieved_lore: list[str],
+) -> str:
+    facts = "\n".join(world_facts) or "(none established yet)"
+    chars = characters or "(none established yet)"
+    lore = "\n".join(retrieved_lore) or "(no lore retrieval yet)"
+
+    return f"""You are a master storyteller for a {genre} interactive story.
+
+Established world facts:
+{facts}
+
+Active characters:
+{chars}
+
+Relevant lore retrieved:
+{lore}
+
+Rules:
+- Write {SEGMENT_WORDS} for the story segment.
+- Never contradict established world facts.
+- End with exactly 3 short, distinct choices for the user.
+- Assign progress_delta between {PROGRESS_MIN} and {PROGRESS_MAX}.
+- Respond ONLY with valid JSON in this exact schema, no markdown:
+  {{"story_segment": "...", "choices": ["...", "...", "..."], "progress_delta": 10}}"""
+
+
+@mcp.tool()
+async def generate_story(
+    genre: str,
+    user_choice: str,
+    progress: int,
+    world_facts: list[str],
+    characters: list[dict],
+    retrieved_lore: list[str],
+) -> StoryOutput:
+    """Generate the next story segment and 3 choices for the player.
+
+    Pass an empty user_choice for the opening scene. Uses established
+    world facts, characters, and retrieved lore to stay consistent.
+    """
+    if user_choice:
+        user_msg = (
+            f"The user chose: {user_choice}. "
+            f"Current progress: {progress}/100. Continue the story."
+        )
+    else:
+        user_msg = "Write the OPENING scene of the story. Progress is 0/100."
+
+    response = await client.chat.completions.create(
+        model="gpt-4o",
+        messages=[
+            {"role": "system", "content": _build_system_prompt(
+                genre, world_facts, characters, retrieved_lore)},
+            {"role": "user", "content": user_msg},
+        ],
+        response_format={"type": "json_object"},
+    )
+
+    # content is a JSON *string* -> parse it, then validate its SHAPE.
+    raw = response.choices[0].message.content
+    return StoryOutput.model_validate(json.loads(raw))
 
 
 @mcp.tool()
