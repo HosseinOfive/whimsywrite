@@ -11,7 +11,13 @@ from gateway.orchestrator.state import StoryState
 from gateway.services.story_client import generate_story_turn
 from gateway.models.game import GameCreate, TurnSubmit
 from gateway.models.game import GameSummary
+import json
+import logging
 
+from gateway.services.memory_client import save_memory
+from gateway.services.story_client import extract_memory, generate_story_turn
+
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # Spec Section 5: concurrent ACTIVE games allowed per tier.
@@ -187,7 +193,18 @@ async def submit_turn(
                 "UPDATE agent_states SET turn_count = $1, updated_at = NOW() WHERE game_id = $2",
                 new_turn_number, game_id,
             )
-
+    # --- Update story memory: best-effort, AFTER the turn is safely committed ---
+    # character_tools can't join our transaction, so we pick the safer failure:
+    # a saved turn with missed memory (forgetful story) beats saved memory for
+    # a turn that never happened (corrupt story).
+    if not should_end:
+        try:
+            memory = await extract_memory(state, result["story_segment"], new_turn_number)
+            await save_memory(game_id, memory["new_facts"], memory["characters"])
+        except Exception:
+            logger.exception(
+                "Memory update failed for game %s turn %s", game_id, new_turn_number
+            )
     return {
         "turn_id": str(turn["id"]),
         "story_segment": result["story_segment"],

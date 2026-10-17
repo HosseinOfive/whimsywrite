@@ -13,6 +13,7 @@ class Settings:
 
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
     STORY_TOOLS_URL = os.getenv("STORY_TOOLS_URL", "http://127.0.0.1:9001/mcp")
+    CHARACTER_TOOLS_URL = os.getenv("CHARACTER_TOOLS_URL", "http://127.0.0.1:9003/mcp")
     @property
     def database_url(self):
         return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"

@@ -1,17 +1,12 @@
-"""Gateway-side client for the story_tools MCP server.
-
-Keeps the exact signature of the old Phase 2 engine, so the turn route
-doesn't change: StoryState in -> {story_segment, choices, progress_delta} out.
-"""
+"""Gateway-side client for the story_tools MCP server."""
 from mcp import Client
 
 from gateway.config import settings
 from gateway.orchestrator.state import StoryState
+from gateway.services.mcp_client import unwrap
 
 
 async def generate_story_turn(state: StoryState) -> dict:
-    # Translate gateway-internal state into the tool's public contract:
-    # send only the six fields the tool declares, nothing else.
     args = {
         "genre": state["genre"],
         "user_choice": state["user_choice"],
@@ -20,13 +15,20 @@ async def generate_story_turn(state: StoryState) -> dict:
         "characters": state["characters"],
         "retrieved_lore": state["retrieved_lore"],
     }
-
     async with Client(settings.STORY_TOOLS_URL) as client:
         result = await client.call_tool("generate_story", args)
+    return unwrap(result, "generate_story")
 
-    # A tool that raises doesn't crash the client; it returns an error result.
-    # Turn that back into an exception so the route fails loudly, not silently.
-    if result.is_error:
-        raise RuntimeError(f"story_tools.generate_story failed: {result.content}")
 
-    return result.structured_content
+async def extract_memory(state: StoryState, story_segment: str, turn_number: int) -> dict:
+    args = {
+        "genre": state["genre"],
+        "story_segment": story_segment,
+        "user_choice": state["user_choice"],
+        "turn_number": turn_number,
+        "existing_facts": state["world_facts"],
+        "characters": state["characters"],
+    }
+    async with Client(settings.STORY_TOOLS_URL) as client:
+        result = await client.call_tool("extract_memory", args)
+    return unwrap(result, "extract_memory")
