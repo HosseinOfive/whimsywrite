@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from .database import connect_db, disconnect_db, get_pool
 from .routers import auth
 from gateway.routers import games
+from gateway.routers import narration
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -27,3 +28,4 @@ async def db_test():
     return {"database": "connected", "user_count": result}
 
 app.include_router(games.router, prefix="/games", tags=["games"])
+app.include_router(narration.router, prefix="/narrate", tags=["narration"])

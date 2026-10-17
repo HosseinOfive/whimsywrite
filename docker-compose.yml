@@ -46,6 +46,9 @@ services:
       - STORY_TOOLS_URL=http://story-tools:9001/mcp
       - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
       - CHARACTER_TOOLS_URL=http://character-tools:9003/mcp
+      - AUDIO_TOOLS_URL=http://audio-tools:9004/mcp
+    volumes:
+      - audio_data:/audio:ro
     depends_on:
       db:
         condition: service_healthy
@@ -55,12 +58,13 @@ services:
         condition: service_started
       character-tools:
         condition: service_started
+      audio-tools:
+        condition: service_started
   redis:
     image: redis:7-alpine
     command: redis-server --requirepass ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
-
   audio-tools:
     build: ./mcp_servers/audio_tools
     environment:
