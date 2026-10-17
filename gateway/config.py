@@ -3,15 +3,13 @@ from dotenv import load_dotenv
 load_dotenv()
 class Settings:
     POSTGRES_USER = os.getenv("POSTGRES_USER", "postgres")
-    POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "storyforge_dev_pw_2026")
     POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
     POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
     POSTGRES_DB = os.getenv("POSTGRES_DB", "storyforge")
 
-    JWT_SECRET = os.getenv("JWT_SECRET", "dev_secret_change_me")
     JWT_EXPIRY_HOURS = int(os.getenv("JWT_EXPIRY_HOURS", "24"))
-
-    OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+    JWT_SECRET = os.getenv("JWT_SECRET", "dev_secret_change_me")
+    POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "storyforge_dev_pw_2026")
     STORY_TOOLS_URL = os.getenv("STORY_TOOLS_URL", "http://127.0.0.1:9001/mcp")
     CHARACTER_TOOLS_URL = os.getenv("CHARACTER_TOOLS_URL", "http://127.0.0.1:9003/mcp")
     KNOWLEDGE_TOOLS_URL = os.getenv("KNOWLEDGE_TOOLS_URL", "http://127.0.0.1:9002/mcp")

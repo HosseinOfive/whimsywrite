@@ -34,6 +34,27 @@ services:
     build: ./mcp_servers/knowledge_tools
     ports:
       - "9002:9002"
+  api:
+    build: ./gateway
+    ports:
+      - "8000:8000"
+    environment:
+      - POSTGRES_HOST=db
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - JWT_SECRET=${JWT_SECRET}
+      - JWT_EXPIRY_HOURS=${JWT_EXPIRY_HOURS}
+      - STORY_TOOLS_URL=http://story-tools:9001/mcp
+      - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
+      - CHARACTER_TOOLS_URL=http://character-tools:9003/mcp
+    depends_on:
+      db:
+        condition: service_healthy
+      story-tools:
+        condition: service_started
+      knowledge-tools:
+        condition: service_started
+      character-tools:
+        condition: service_started
 
 volumes:
   postgres_data:
