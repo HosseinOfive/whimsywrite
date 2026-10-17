@@ -35,5 +35,21 @@ async def main() -> None:
             },
         )
         print("generate_story ->", result.structured_content)
-
+        result = await client.call_tool("extract_memory", {
+            "genre": "cyberpunk",
+            "story_segment": (
+                "You slip into the alley where Kira Dashwood waits, jacked into a "
+                "stolen MegaCorp terminal. She hands you a glowing access key. "
+                "'Lose this and we're both dead,' she says. Behind you, a corporate "
+                "enforcer named Vex steps out of the rain, blade humming."
+            ),
+            "user_choice": "Investigate the alley.",
+            "turn_number": 2,
+            "existing_facts": ["Neo-Tokyo's rain never stops"],
+            "characters": [{
+                "name": "Kira Dashwood", "personality": "sharp, guarded netrunner",
+                "relationship": "unknown", "last_seen_turn": 1,
+            }],
+        })
+        print("extract_memory ->", result.structured_content)
 asyncio.run(main())

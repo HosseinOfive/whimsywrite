@@ -85,13 +85,20 @@ async def get_characters(game_id: str, ctx: Context[AppContext]) -> list[Charact
 async def update_world_facts(
     game_id: str, new_facts: list[str], ctx: Context[AppContext]
 ) -> list[str]:
-    """Append newly established world facts to a game. Returns the full updated fact list."""
+    """Append newly established world facts to a game, skipping exact duplicates.
+
+    Returns the full updated fact list.
+    """
     pool = ctx.request_context.lifespan_context.pool
     async with pool.acquire() as conn:
         updated = await conn.fetchval(
             """
             UPDATE agent_states
-            SET world_facts = world_facts || $1::jsonb,
+            SET world_facts = world_facts || (
+                    SELECT COALESCE(jsonb_agg(f), '[]'::jsonb)
+                    FROM jsonb_array_elements($1::jsonb) AS f
+                    WHERE NOT world_facts @> jsonb_build_array(f)
+                ),
                 updated_at = NOW()
             WHERE game_id = $2
             RETURNING world_facts
@@ -101,7 +108,6 @@ async def update_world_facts(
     if updated is None:
         raise ToolError(f"No agent state found for game {game_id}")
     return updated
-
 
 @mcp.tool()
 async def update_characters(

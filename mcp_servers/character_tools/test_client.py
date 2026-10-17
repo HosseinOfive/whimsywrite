@@ -16,7 +16,6 @@ async def main() -> None:
         for tool in ("get_world_facts", "get_characters"):
             result = await client.call_tool(tool, {"game_id": GAME_ID})
             print(f"{tool} ->", result.structured_content)
-
             
         result = await client.call_tool("update_world_facts", {
             "game_id": GAME_ID,

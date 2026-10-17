@@ -32,6 +32,17 @@ class StoryOutput(BaseModel):
     choices: list[str]
     progress_delta: int
 
+class Character(BaseModel):
+    name: str
+    personality: str
+    relationship: str
+    last_seen_turn: int
+
+
+class MemoryUpdate(BaseModel):
+    """What one story segment changed about the world and its cast."""
+    new_facts: list[str]
+    characters: list[Character]
 
 def _build_system_prompt(
     genre: str,
@@ -94,12 +105,62 @@ async def generate_story(
         ],
         response_format={"type": "json_object"},
     )
-
+    
     # content is a JSON *string* -> parse it, then validate its SHAPE.
     raw = response.choices[0].message.content
     return StoryOutput.model_validate(json.loads(raw))
 
+EXTRACTION_PROMPT = """You maintain the long-term memory of an interactive {genre} story.
 
+Read the latest story segment and report what changed. Respond ONLY with JSON:
+{{"new_facts": ["..."], "characters": [{{"name": "...", "personality": "...", "relationship": "...", "last_seen_turn": 0}}]}}
+
+new_facts rules:
+- 0 to 3 short, durable facts NEW in this segment (not already in the existing facts).
+- Include lasting consequences of the player's choice (e.g. "The player stole MegaCorp's access key").
+- Skip momentary details (weather this second, a passing sound) unless they matter later.
+
+characters rules:
+- Return the FULL updated cast: every existing character plus any new NAMED character.
+- For characters who appear in this segment, set last_seen_turn to {turn_number} and update
+  relationship/personality if the segment changed them.
+- Characters who don't appear stay exactly as they were.
+- "relationship" is how they relate to the player (e.g. "wary ally", "hostile", "unknown")."""
+
+
+@mcp.tool()
+async def extract_memory(
+    genre: str,
+    story_segment: str,
+    user_choice: str,
+    turn_number: int,
+    existing_facts: list[str],
+    characters: list[Character],
+) -> MemoryUpdate:
+    """Read a new story segment and extract new world facts and the updated character cast.
+
+    Uses a small, cheap model: this is analysis, not creative writing.
+    """
+    existing_cast = [c.model_dump() for c in characters]
+    user_msg = (
+        f"Existing facts: {json.dumps(existing_facts)}\n"
+        f"Existing characters: {json.dumps(existing_cast)}\n"
+        f"Player's choice: {user_choice or '(opening scene)'}\n"
+        f"New story segment (turn {turn_number}):\n{story_segment}"
+    )
+
+    response = await client.chat.completions.create(
+        model="gpt-4o-mini",
+        temperature=0.2,
+        messages=[
+            {"role": "system", "content": EXTRACTION_PROMPT.format(
+                genre=genre, turn_number=turn_number)},
+            {"role": "user", "content": user_msg},
+        ],
+        response_format={"type": "json_object"},
+    )
+
+    return MemoryUpdate.model_validate(json.loads(response.choices[0].message.content))
 @mcp.tool()
 def check_ending(progress: int, turn_count: int, max_turns: int) -> bool:
     """Decide whether the story should end.
