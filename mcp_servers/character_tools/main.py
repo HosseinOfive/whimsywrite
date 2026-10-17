@@ -81,6 +81,48 @@ async def get_characters(game_id: str, ctx: Context[AppContext]) -> list[Charact
     pool = ctx.request_context.lifespan_context.pool
     return await _fetch_state_column(pool, game_id, "characters")
 
+@mcp.tool()
+async def update_world_facts(
+    game_id: str, new_facts: list[str], ctx: Context[AppContext]
+) -> list[str]:
+    """Append newly established world facts to a game. Returns the full updated fact list."""
+    pool = ctx.request_context.lifespan_context.pool
+    async with pool.acquire() as conn:
+        updated = await conn.fetchval(
+            """
+            UPDATE agent_states
+            SET world_facts = world_facts || $1::jsonb,
+                updated_at = NOW()
+            WHERE game_id = $2
+            RETURNING world_facts
+            """,
+            new_facts, game_id,
+        )
+    if updated is None:
+        raise ToolError(f"No agent state found for game {game_id}")
+    return updated
+
+
+@mcp.tool()
+async def update_characters(
+    game_id: str, characters: list[Character], ctx: Context[AppContext]
+) -> list[Character]:
+    """Replace a game's full character list with the updated cast. Returns the saved list."""
+    pool = ctx.request_context.lifespan_context.pool
+    async with pool.acquire() as conn:
+        updated = await conn.fetchval(
+            """
+            UPDATE agent_states
+            SET characters = $1::jsonb,
+                updated_at = NOW()
+            WHERE game_id = $2
+            RETURNING characters
+            """,
+            [c.model_dump() for c in characters], game_id,
+        )
+    if updated is None:
+        raise ToolError(f"No agent state found for game {game_id}")
+    return updated
 
 if __name__ == "__main__":
     mcp.run(
