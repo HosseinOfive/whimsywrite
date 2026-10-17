@@ -3,14 +3,14 @@
 Game routes. Phase 2: create a game, then play turns through it.
 """
 from fastapi import APIRouter, Depends, HTTPException
-
+from typing import Literal 
 from gateway.database import get_pool
 from gateway.middleware.auth import get_current_user, CurrentUser
 from gateway.models.game import GameCreate
 from gateway.orchestrator.state import StoryState
 from gateway.services.story_client import generate_story_turn
 from gateway.models.game import GameCreate, TurnSubmit
-
+from gateway.models.game import GameSummary
 
 router = APIRouter()
 
@@ -77,6 +77,26 @@ async def create_game(
         "progress": game["progress"],
         "status": game["status"],
     }
+
+@router.get("", response_model=list[GameSummary])
+async def list_games(
+    status: Literal["active", "ended"] | None = None,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """List the current user's games, newest first. Optional ?status= filter."""
+    query = """
+        SELECT g.id, g.title, gen.name AS genre, g.progress, g.status, g.created_at
+        FROM games g
+        JOIN genres gen ON gen.id = g.genre_id
+        WHERE g.user_id = $1
+          AND ($2::text IS NULL OR g.status = $2)
+        ORDER BY g.created_at DESC
+    """
+    async with get_pool().acquire() as conn:
+        rows = await conn.fetch(query, current_user.id, status)
+
+    return [{**dict(row), "id": str(row["id"])} for row in rows]
+
 
 @router.post("/{game_id}/turn")
 async def submit_turn(
