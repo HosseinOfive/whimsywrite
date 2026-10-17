@@ -55,6 +55,24 @@ services:
         condition: service_started
       character-tools:
         condition: service_started
+  redis:
+    image: redis:7-alpine
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
 
+  audio-tools:
+    build: ./mcp_servers/audio_tools
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+    volumes:
+      - audio_data:/audio
+    ports:
+      - "9004:9004"
+    depends_on:
+      - redis
 volumes:
   postgres_data:
+  redis_data:
+  audio_data:
