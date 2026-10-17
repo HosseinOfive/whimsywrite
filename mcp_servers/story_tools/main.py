@@ -12,7 +12,14 @@ from pydantic import BaseModel
 # (parents: [0]=story_tools, [1]=mcp_servers, [2]=project root).
 # Works no matter which folder you launch from. In Docker there's no
 # .env file; this silently does nothing and compose injects the env vars.
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+# Walk up from this file looking for a .env (local dev). In Docker there is
+# none: compose injects the variables, so this finds nothing and does nothing.
+_env_file = next(
+    (p / ".env" for p in Path(__file__).resolve().parents if (p / ".env").exists()),
+    None,
+)
+if _env_file:
+    load_dotenv(_env_file)
 
 # --- Tunable constants (loosened for testing; spec values in comments) ---
 SEGMENT_WORDS = "60-90 words"      # spec: "150-200 words"

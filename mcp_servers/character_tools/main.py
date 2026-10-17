@@ -16,7 +16,14 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from pydantic import BaseModel
 
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+# Walk up from this file looking for a .env (local dev). In Docker there is
+# none: compose injects the variables, so this finds nothing and does nothing.
+_env_file = next(
+    (p / ".env" for p in Path(__file__).resolve().parents if (p / ".env").exists()),
+    None,
+)
+if _env_file:
+    load_dotenv(_env_file)
 
 # Docker passes DATABASE_URL directly; locally we build it from .env.
 DATABASE_URL = os.getenv("DATABASE_URL") or (

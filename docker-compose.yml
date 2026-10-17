@@ -14,6 +14,12 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  story-tools:
+    build: ./mcp_servers/story_tools
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    ports:
+      - "9001:9001"
 
 volumes:
   postgres_data:
