@@ -13,7 +13,7 @@ from gateway.models.game import GameCreate, TurnSubmit
 from gateway.models.game import GameSummary
 import json
 import logging
-
+from gateway.services.lore_client import search_lore
 from gateway.services.memory_client import save_memory
 from gateway.services.story_client import extract_memory, generate_story_turn
 
@@ -163,6 +163,13 @@ async def submit_turn(
 
     # --- Generate the next beat (outside the connection; it's a slow network
     #     call and we don't want to hold a DB connection while we wait) ---
+    # --- Retrieve lore: enriches the story, but the story doesn't require it ---
+    # If knowledge_tools is down, retrieved_lore stays [] and the turn proceeds
+    # exactly as it did before RAG existed.
+    try:
+        state["retrieved_lore"] = await search_lore(state)
+    except Exception:
+        logger.exception("Lore retrieval failed for game %s; continuing without lore", game_id)
     result = await generate_story_turn(state)
 
     new_progress = min(state["progress"] + result["progress_delta"], 100)
