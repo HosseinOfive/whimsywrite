@@ -1,0 +1,90 @@
+"""character_tools — MCP server for story memory: world facts + characters (port 9003).
+
+Ownership rule: this service is the ONLY writer of agent_states.world_facts
+and agent_states.characters. Other services may read those columns, never write them.
+"""
+import json
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from mcp.server.mcpserver.exceptions import ToolError 
+import asyncpg
+from dotenv import load_dotenv
+from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
+from pydantic import BaseModel
+
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
+# Docker passes DATABASE_URL directly; locally we build it from .env.
+DATABASE_URL = os.getenv("DATABASE_URL") or (
+    f"postgresql://postgres:{os.getenv('POSTGRES_PASSWORD')}@localhost:5432/storyforge"
+)
+
+
+class Character(BaseModel):
+    name: str
+    personality: str
+    relationship: str
+    last_seen_turn: int
+
+
+async def _init_connection(conn: asyncpg.Connection) -> None:
+    """Teach every pooled connection to convert JSONB <-> Python automatically."""
+    await conn.set_type_codec(
+        "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
+    )
+
+
+@dataclass
+class AppContext:
+    pool: asyncpg.Pool
+
+
+@asynccontextmanager
+async def lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
+    pool = await asyncpg.create_pool(
+        DATABASE_URL, min_size=1, max_size=5, init=_init_connection
+    )
+    try:
+        yield AppContext(pool=pool)
+    finally:
+        await pool.close()
+
+
+mcp = MCPServer("character-tools", lifespan=lifespan)
+
+
+async def _fetch_state_column(pool: asyncpg.Pool, game_id: str, column: str):
+    # `column` is only ever one of our two hard-coded names below, never user input.
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            f"SELECT {column} FROM agent_states WHERE game_id = $1", game_id
+        )
+    if row is None:
+            raise ToolError(f"No agent state found for game {game_id}")
+    return row[column]
+
+
+@mcp.tool()
+async def get_world_facts(game_id: str, ctx: Context[AppContext]) -> list[str]:
+    """Get the world facts established so far in a game's story."""
+    pool = ctx.request_context.lifespan_context.pool
+    return await _fetch_state_column(pool, game_id, "world_facts")
+
+
+@mcp.tool()
+async def get_characters(game_id: str, ctx: Context[AppContext]) -> list[Character]:
+    """Get the current cast of characters in a game, with personality and relationship to the player."""
+    pool = ctx.request_context.lifespan_context.pool
+    return await _fetch_state_column(pool, game_id, "characters")
+
+
+if __name__ == "__main__":
+    mcp.run(
+        transport="streamable-http",
+        host=os.getenv("MCP_HOST", "127.0.0.1"),
+        port=int(os.getenv("MCP_PORT", "9003")),
+    )
