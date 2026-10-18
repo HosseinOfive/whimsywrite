@@ -5,13 +5,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
-# Load .env from the PROJECT ROOT, located relative to this file
-# (parents: [0]=story_tools, [1]=mcp_servers, [2]=project root).
-# Works no matter which folder you launch from. In Docker there's no
-# .env file; this silently does nothing and compose injects the env vars.
 # Walk up from this file looking for a .env (local dev). In Docker there is
 # none: compose injects the variables, so this finds nothing and does nothing.
 _env_file = next(
@@ -28,16 +25,20 @@ PROGRESS_MAX = 25                  # spec: 15
 
 mcp = MCPServer("story-tools")
 
-# One client per process, created once and reused (same reasoning as before).
+# One client per process, created once and reused.
 # Reads OPENAI_API_KEY from the environment; fails loudly at startup if missing.
 client = AsyncOpenAI()
 
+
+# --- Contracts. With structured outputs these models ARE the response schema
+# sent to OpenAI, so the model cannot return a different shape. ---
 
 class StoryOutput(BaseModel):
     """The contract for one generated story beat."""
     story_segment: str
     choices: list[str]
     progress_delta: int
+
 
 class Character(BaseModel):
     name: str
@@ -50,6 +51,23 @@ class MemoryUpdate(BaseModel):
     """What one story segment changed about the world and its cast."""
     new_facts: list[str]
     characters: list[Character]
+
+
+def take_parsed(completion, tool: str):
+    """Return the schema-validated result, or raise ToolError for expected model failures.
+
+    A schema can't prevent a refusal, so that stays an explicit, reported failure
+    (ToolError = message reaches the caller) rather than a crash.
+    """
+    message = completion.choices[0].message
+    if message.refusal:
+        raise ToolError(f"{tool}: model refused: {message.refusal}")
+    if message.parsed is None:
+        raise ToolError(f"{tool}: model returned no parseable output")
+    return message.parsed
+
+
+# --- generate_story ---
 
 def _build_system_prompt(
     genre: str,
@@ -73,12 +91,10 @@ Relevant lore retrieved:
 {lore}
 
 Rules:
-- Write {SEGMENT_WORDS} for the story segment.
+- story_segment: {SEGMENT_WORDS} continuing the story.
 - Never contradict established world facts.
-- End with exactly 3 short, distinct choices for the user.
-- Assign progress_delta between {PROGRESS_MIN} and {PROGRESS_MAX}.
-- Respond ONLY with valid JSON in this exact schema, no markdown:
-  {{"story_segment": "...", "choices": ["...", "...", "..."], "progress_delta": 10}}"""
+- choices: exactly 3 short, distinct options for what the player does next.
+- progress_delta: an integer between {PROGRESS_MIN} and {PROGRESS_MAX} for how far this beat moves the story toward its end."""
 
 
 @mcp.tool()
@@ -103,24 +119,23 @@ async def generate_story(
     else:
         user_msg = "Write the OPENING scene of the story. Progress is 0/100."
 
-    response = await client.chat.completions.create(
+    completion = await client.chat.completions.parse(
         model="gpt-4o",
         messages=[
             {"role": "system", "content": _build_system_prompt(
                 genre, world_facts, characters, retrieved_lore)},
             {"role": "user", "content": user_msg},
         ],
-        response_format={"type": "json_object"},
+        response_format=StoryOutput,
     )
-    
-    # content is a JSON *string* -> parse it, then validate its SHAPE.
-    raw = response.choices[0].message.content
-    return StoryOutput.model_validate(json.loads(raw))
+    return take_parsed(completion, "generate_story")
+
+
+# --- extract_memory ---
 
 EXTRACTION_PROMPT = """You maintain the long-term memory of an interactive {genre} story.
 
-Read the latest story segment and report what changed. Respond ONLY with JSON:
-{{"new_facts": ["..."], "characters": [{{"name": "...", "personality": "...", "relationship": "...", "last_seen_turn": 0}}]}}
+Read the latest story segment and report what changed.
 
 new_facts rules:
 - 0 to 3 short, durable facts NEW in this segment (not already in the existing facts).
@@ -156,7 +171,7 @@ async def extract_memory(
         f"New story segment (turn {turn_number}):\n{story_segment}"
     )
 
-    response = await client.chat.completions.create(
+    completion = await client.chat.completions.parse(
         model="gpt-4o-mini",
         temperature=0.2,
         messages=[
@@ -164,10 +179,13 @@ async def extract_memory(
                 genre=genre, turn_number=turn_number)},
             {"role": "user", "content": user_msg},
         ],
-        response_format={"type": "json_object"},
+        response_format=MemoryUpdate,
     )
+    return take_parsed(completion, "extract_memory")
 
-    return MemoryUpdate.model_validate(json.loads(response.choices[0].message.content))
+
+# --- check_ending ---
+
 @mcp.tool()
 def check_ending(progress: int, turn_count: int, max_turns: int) -> bool:
     """Decide whether the story should end.
