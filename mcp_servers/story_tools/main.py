@@ -2,7 +2,7 @@
 import json
 import os
 from pathlib import Path
-
+from typing import Literal
 from dotenv import load_dotenv
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -183,18 +183,76 @@ async def extract_memory(
     )
     return take_parsed(completion, "extract_memory")
 
+# --- generate_ending ---
 
-# --- check_ending ---
+ENDING_WORDS = "120-180 words"     # spec: "300-400 words" (loosened for testing, like SEGMENT_WORDS)
+
+
+class TurnRecord(BaseModel):
+    turn_number: int
+    user_choice: str | None = None
+    story_segment: str
+
+
+class EndingOutput(BaseModel):
+    ending_summary: str
+
+
+ENDING_GUIDANCE = {
+    "progress_100": (
+        "The story has reached its natural climax. Resolve the central conflict decisively."
+    ),
+    "turn_limit": (
+        "The story must end now even though its arc is unfinished. Bring it to a satisfying "
+        "close from where it stands. Do not invent a sudden, unrelated resolution."
+    ),
+}
+
 
 @mcp.tool()
-def check_ending(progress: int, turn_count: int, max_turns: int) -> bool:
-    """Decide whether the story should end.
+async def generate_ending(
+    genre: str,
+    ending_type: Literal["progress_100", "turn_limit"],
+    history: list[TurnRecord],
+    world_facts: list[str],
+    characters: list[Character],
+) -> EndingOutput:
+    """Write the final scene and a short reflection on the whole story.
 
-    Returns True when progress reaches 100 or the turn limit for the
-    user's tier has been hit.
+    ending_type explains WHY it ends: a natural climax, or a turn limit.
+    history must include every turn, including the final one.
     """
-    return progress >= 100 or turn_count >= max_turns
+    if not history:
+        raise ToolError("generate_ending: history is empty")
 
+    story_so_far = "\n\n".join(
+        f"Turn {t.turn_number}"
+        + (f" (player chose: {t.user_choice})" if t.user_choice else " (opening)")
+        + f":\n{t.story_segment}"
+        for t in history
+    )
+    system = f"""You are concluding a {genre} interactive story.
+{ENDING_GUIDANCE[ending_type]}
+
+ending_summary: {ENDING_WORDS}. Write the final scene, then a brief reflection on the journey
+that names the player's key choices and their consequences.
+Stay consistent with the established facts and characters."""
+
+    user_msg = (
+        f"World facts: {json.dumps(world_facts)}\n"
+        f"Characters: {json.dumps([c.model_dump() for c in characters])}\n\n"
+        f"The story so far:\n{story_so_far}"
+    )
+
+    completion = await client.chat.completions.parse(
+        model="gpt-4o",
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_msg},
+        ],
+        response_format=EndingOutput,
+    )
+    return take_parsed(completion, "generate_ending")
 
 if __name__ == "__main__":
     mcp.run(

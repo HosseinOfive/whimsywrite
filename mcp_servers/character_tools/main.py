@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 from mcp.server.mcpserver.exceptions import ToolError 
 import asyncpg
 from dotenv import load_dotenv
@@ -38,11 +39,17 @@ class Character(BaseModel):
     last_seen_turn: int
 
 
+
 async def _init_connection(conn: asyncpg.Connection) -> None:
     """Teach every pooled connection to convert JSONB <-> Python automatically."""
     await conn.set_type_codec(
         "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
     )
+
+class TurnRecord(BaseModel):
+    turn_number: int
+    user_choice: str | None = None
+    story_segment: str
 
 
 @dataclass
@@ -74,6 +81,18 @@ async def _fetch_state_column(pool: asyncpg.Pool, game_id: str, column: str):
             raise ToolError(f"No agent state found for game {game_id}")
     return row[column]
 
+
+@mcp.tool()
+async def get_turn_history(game_id: UUID, ctx: Context[AppContext]) -> list[TurnRecord]:
+    """Return every committed turn of a game, oldest first. Empty list if none yet."""
+    pool = ctx.request_context.lifespan_context.pool
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT turn_number, user_choice, story_segment "
+            "FROM turns WHERE game_id = $1 ORDER BY turn_number",
+            game_id,
+        )
+    return [TurnRecord(**dict(r)) for r in rows]
 
 @mcp.tool()
 async def get_world_facts(game_id: str, ctx: Context[AppContext]) -> list[str]:
