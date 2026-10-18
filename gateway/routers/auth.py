@@ -1,6 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends
 from ..database import get_pool
-from ..models.user import UserRegister, UserPublic
 from ..services.security import hash_password, verify_password, create_access_token
 from ..models.user import UserRegister, UserLogin, UserPublic
 from ..middleware.rbac import require_tier

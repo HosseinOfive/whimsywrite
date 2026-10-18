@@ -5,3 +5,5 @@ bcrypt==4.2.1
 pyjwt==2.10.1
 email-validator==2.2.0
 mcp==2.3.0
+a2a-sdk==1.2.2
+httpx==0.28.1

@@ -29,6 +29,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+  narrative-director:
+    build: ./agents/narrative_director
+    ports:
+      - "8003:8003"
+    environment:
+      - STORY_TOOLS_URL=http://story-tools:9001/mcp
+      - A2A_PUBLIC_URL=http://narrative-director:8003
+    depends_on:
+      - story-tools
 
   knowledge-tools:
     build: ./mcp_servers/knowledge_tools
@@ -47,6 +56,7 @@ services:
       - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
       - CHARACTER_TOOLS_URL=http://character-tools:9003/mcp
       - AUDIO_TOOLS_URL=http://audio-tools:9004/mcp
+      - NARRATIVE_DIRECTOR_URL=http://narrative-director:8003
     volumes:
       - audio_data:/audio:ro
     depends_on:
