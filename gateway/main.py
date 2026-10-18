@@ -5,6 +5,16 @@ from .routers import auth
 from gateway.routers import games
 from gateway.routers import narration
 
+import logging
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+from gateway.services.a2a_client import AgentError
+
+logger = logging.getLogger("gateway")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await connect_db()      # runs once on startup
@@ -14,6 +24,19 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="StoryForge 2.0 API", version="2.0.0", lifespan=lifespan)
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
+
+
+@app.exception_handler(AgentError)
+async def agent_error_handler(request: Request, exc: AgentError) -> JSONResponse:
+    # Full detail, chained cause included, goes to OUR log...
+    logger.error("Agent failure on %s %s: %s", request.method, request.url.path, exc, exc_info=exc)
+    # ...and a clean, non-revealing message goes to the client.
+    return JSONResponse(
+        status_code=502,
+        content={"detail": "The story engine is temporarily unavailable. Please try again."},
+    )
+
+
 
 @app.get("/health")
 async def health_check():

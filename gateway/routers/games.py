@@ -7,7 +7,6 @@ from typing import Literal
 from gateway.database import get_pool
 from gateway.middleware.auth import get_current_user, CurrentUser
 from gateway.orchestrator.state import StoryState
-from gateway.services.story_client import generate_story_turn
 from gateway.models.game import GameCreate, TurnSubmit
 from gateway.models.game import GameSummary
 import json

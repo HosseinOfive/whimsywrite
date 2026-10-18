@@ -26,7 +26,7 @@ async def _get_card(http: httpx.AsyncClient, base_url: str) -> AgentCard:
     return card
 
 
-async def call_agent(base_url: str, payload: dict) -> dict:
+async def _call_agent(base_url: str, payload: dict) -> dict:
     """Send one JSON payload to an A2A agent, return the JSON from its result artifact."""
     async with httpx.AsyncClient(timeout=A2A_TIMEOUT) as http:
         card = await _get_card(http, base_url)
@@ -53,3 +53,15 @@ async def call_agent(base_url: str, payload: dict) -> dict:
         if data:
             return data[0]
     raise AgentError(f"{card.name}: completed with no data artifact")
+
+async def call_agent(base_url: str, payload: dict) -> dict:
+    """Send one JSON payload to an A2A agent. Every failure surfaces as AgentError."""
+    try:
+        return await _call_agent(base_url, payload)
+    except AgentError:
+        raise                                    # already in our vocabulary
+    except Exception as e:
+        # Unreachable, timed out, or a protocol error. Drop the cached card so the
+        # next call rediscovers the agent instead of trusting a possibly stale entry.
+        _card_cache.pop(base_url, None)
+        raise AgentError(f"agent at {base_url} unreachable: {e!r}") from e
