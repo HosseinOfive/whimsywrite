@@ -15,6 +15,7 @@ class Settings:
     KNOWLEDGE_TOOLS_URL = os.getenv("KNOWLEDGE_TOOLS_URL", "http://127.0.0.1:9002/mcp")
     AUDIO_TOOLS_URL = os.getenv("AUDIO_TOOLS_URL", "http://127.0.0.1:9004/mcp")
     NARRATIVE_DIRECTOR_URL = os.getenv("NARRATIVE_DIRECTOR_URL", "http://127.0.0.1:8003")
+    ENDING_EVALUATOR_URL = os.getenv("ENDING_EVALUATOR_URL", "http://127.0.0.1:8004")
     @property
     def database_url(self):
         return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"

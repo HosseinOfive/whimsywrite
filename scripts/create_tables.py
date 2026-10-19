@@ -7,6 +7,7 @@ Usage (from project root, with gateway venv active):
 """
 import asyncio
 import os
+from tkinter.tix import TEXT
 
 import asyncpg
 
@@ -74,8 +75,10 @@ CREATE TABLE IF NOT EXISTS audio_cache (
     expires_at TIMESTAMP NOT NULL,
     created_at TIMESTAMP DEFAULT NOW()
 );
-"""
 
+ALTER TABLE games ADD COLUMN IF NOT EXISTS ending_summary TEXT;
+
+"""
 
 async def main():
     conn = await asyncpg.connect(

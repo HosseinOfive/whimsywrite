@@ -14,6 +14,7 @@ import logging
 from gateway.services.lore_client import search_lore
 from gateway.services.memory_client import save_memory
 from gateway.services.story_client import extract_memory, generate_story_turn
+from gateway.services.ending_client import evaluate_ending 
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -170,9 +171,17 @@ async def submit_turn(
         logger.exception("Lore retrieval failed for game %s; continuing without lore", game_id)
     result = await generate_story_turn(state)
 
-    new_progress = min(state["progress"] + result["progress_delta"], 100)
     new_turn_number = state["turn_count"] + 1
-    should_end = new_progress >= 100
+
+    # --- Ending decision: owned by the Ending Evaluator agent ---
+    # ESSENTIAL: if it fails, AgentError -> 502 and nothing is written. A turn limit
+    # is an access rule; it must not silently lapse when a service is down.
+    # Runs BEFORE the transaction so should_end + ending_summary commit with the turn.
+    ending = await evaluate_ending(state, result, new_turn_number)
+
+    # Store the delta actually applied (after clamping), not the model's raw number,
+    # so turns.progress_delta always adds up to games.progress.
+    applied_delta = ending.progress - state["progress"]
 
     # --- Persist everything atomically ---
     async with pool.acquire() as conn:
@@ -188,21 +197,27 @@ async def submit_turn(
                 payload.choice or None,           # opening turn stores NULL, not ""
                 result["story_segment"],
                 json.dumps(result["choices"]),    # list -> JSONB
-                result["progress_delta"],
+                applied_delta,
             )
             await conn.execute(
-                "UPDATE games SET progress = $1, status = $2, updated_at = NOW() WHERE id = $3",
-                new_progress, "ended" if should_end else "active", game_id,
+                """
+                UPDATE games
+                SET progress = $1, status = $2, ending_summary = $3, updated_at = NOW()
+                WHERE id = $4
+                """,
+                ending.progress,
+                "ended" if ending.should_end else "active",
+                ending.ending_summary,
+                game_id,
             )
             await conn.execute(
                 "UPDATE agent_states SET turn_count = $1, updated_at = NOW() WHERE game_id = $2",
                 new_turn_number, game_id,
             )
+
     # --- Update story memory: best-effort, AFTER the turn is safely committed ---
-    # character_tools can't join our transaction, so we pick the safer failure:
-    # a saved turn with missed memory (forgetful story) beats saved memory for
-    # a turn that never happened (corrupt story).
-    if not should_end:
+    # Skipped on the final turn: there are no future turns to remember for.
+    if not ending.should_end:
         try:
             memory = await extract_memory(state, result["story_segment"], new_turn_number)
             await save_memory(game_id, memory["new_facts"], memory["characters"])
@@ -210,10 +225,14 @@ async def submit_turn(
             logger.exception(
                 "Memory update failed for game %s turn %s", game_id, new_turn_number
             )
+
     return {
         "turn_id": str(turn["id"]),
         "story_segment": result["story_segment"],
-        "choices": result["choices"],
-        "progress": new_progress,
-        "should_end": should_end,
+        # The story is over: no choices to offer. (They're still stored on the turn row.)
+        "choices": [] if ending.should_end else result["choices"],
+        "progress": ending.progress,
+        "should_end": ending.should_end,
+        "ending_type": ending.ending_type,
+        "ending_summary": ending.ending_summary,
     }
