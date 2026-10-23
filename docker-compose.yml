@@ -44,19 +44,17 @@ services:
       - JWT_SECRET=${JWT_SECRET}
       - JWT_EXPIRY_HOURS=${JWT_EXPIRY_HOURS}
       - STORY_TOOLS_URL=http://story-tools:9001/mcp
-      - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
       - CHARACTER_TOOLS_URL=http://character-tools:9003/mcp
       - AUDIO_TOOLS_URL=http://audio-tools:9004/mcp
       - NARRATIVE_DIRECTOR_URL=http://narrative-director:8003
       - ENDING_EVALUATOR_URL=http://ending-evaluator:8004
+      - WORLD_BUILDER_URL=http://world-builder:8001
     volumes:
       - audio_data:/audio:ro
     depends_on:
       db:
         condition: service_healthy
       story-tools:
-        condition: service_started
-      knowledge-tools:
         condition: service_started
       character-tools:
         condition: service_started
@@ -66,6 +64,8 @@ services:
         condition: service_healthy
       ending-evaluator:
         condition: service_healthy
+      world-builder: 
+        condition: service_started
   redis:
     image: redis:7-alpine
     command: redis-server --requirepass ${REDIS_PASSWORD}
@@ -112,6 +112,21 @@ services:
       - character-tools
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/.well-known/agent-card.json', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+  world-builder:
+    build: ./agents/world_builder
+    ports:
+      - "8001:8001"
+    environment:
+      - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
+      - A2A_PUBLIC_URL=http://world-builder:8001
+    depends_on:
+      - knowledge-tools
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/.well-known/agent-card.json', timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 5

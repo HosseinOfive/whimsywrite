@@ -1,27 +1,18 @@
-"""Gateway-side client for the knowledge_tools MCP server."""
-from mcp import Client
+from pydantic import BaseModel
 
 from gateway.config import settings
 from gateway.orchestrator.state import StoryState
-from gateway.services.mcp_client import unwrap
+from gateway.services.a2a_client import call_agent
 
-LORE_TOP_K = 3
-
+class LoreResult(BaseModel):
+    retrieved_lore: list[str]
 
 async def search_lore(state: StoryState) -> list[str]:
-    """Retrieve lore relevant to where the story is going and where it currently is."""
-    recent_facts = state["world_facts"][-3:]
-    query = " ".join([state["genre"], state["user_choice"], *recent_facts]).strip()
-
-    args = {
-        "query": query,
-        "genre": state["genre"],
-        # TRUST BOUNDARY: user_tier comes from the verified JWT (via StoryState),
-        # never from user input or model output. RBAC at the lore layer is only
-        # as strong as this line.
+    payload = {
+        "genre": state.genre,
         "user_tier": state["user_tier"],
-        "top_k": LORE_TOP_K,
+        "user_choice": state["user_choice"],
+        "world_facts": state["world_facts"],
     }
-    async with Client(settings.KNOWLEDGE_TOOLS_URL) as client:
-        result = await client.call_tool("search_lore", args)
-    return unwrap(result, "search_lore")["result"]
+    data = await call_agent(settings.WORLD_BUILDER_URL, payload)
+    return LoreResult.model_validate(data).retrieved_lore
