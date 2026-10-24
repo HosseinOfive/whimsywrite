@@ -14,7 +14,7 @@ from gateway.services.lore_client import search_lore
 from gateway.services.memory_client import  update_memory
 from gateway.services.story_client import generate_story_turn
 from gateway.services.ending_client import evaluate_ending 
-
+from gateway.orchestrator.graph import story_graph
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
@@ -107,6 +107,7 @@ async def submit_turn(
     game_id: str,
     payload: TurnSubmit,
     current_user: CurrentUser = Depends(get_current_user),
+    
 ):
     """
     The core loop. Load state -> generate next beat -> persist -> return.
@@ -157,80 +158,19 @@ async def submit_turn(
             "progress_delta": 0,
             "should_end": False,
             "ending_summary": None,
+            "turn_number": agent_state["turn_count"] + 1,
+            "turn_id": None,
+            "ending_type": None,
         }
-
-    # --- Generate the next beat (outside the connection; it's a slow network
-    #     call and we don't want to hold a DB connection while we wait) ---
-    # --- Retrieve lore: enriches the story, but the story doesn't require it ---
-    # If knowledge_tools is down, retrieved_lore stays [] and the turn proceeds
-    # exactly as it did before RAG existed.
-    try:
-        state["retrieved_lore"] = await search_lore(state)
-    except Exception:
-        logger.exception("Lore retrieval failed for game %s; continuing without lore", game_id)
-    result = await generate_story_turn(state)
-
-    new_turn_number = state["turn_count"] + 1
-
-    # --- Ending decision: owned by the Ending Evaluator agent ---
-    # ESSENTIAL: if it fails, AgentError -> 502 and nothing is written. A turn limit
-    # is an access rule; it must not silently lapse when a service is down.
-    # Runs BEFORE the transaction so should_end + ending_summary commit with the turn.
-    ending = await evaluate_ending(state, result, new_turn_number)
-
-    # Store the delta actually applied (after clamping), not the model's raw number,
-    # so turns.progress_delta always adds up to games.progress.
-    applied_delta = ending.progress - state["progress"]
-
-    # --- Persist everything atomically ---
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            turn = await conn.fetchrow(
-                """
-                INSERT INTO turns
-                    (game_id, turn_number, user_choice, story_segment, choices, progress_delta)
-                VALUES ($1, $2, $3, $4, $5, $6)
-                RETURNING id
-                """,
-                game_id, new_turn_number,
-                payload.choice or None,           # opening turn stores NULL, not ""
-                result["story_segment"],
-                json.dumps(result["choices"]),    # list -> JSONB
-                applied_delta,
-            )
-            await conn.execute(
-                """
-                UPDATE games
-                SET progress = $1, status = $2, ending_summary = $3, updated_at = NOW()
-                WHERE id = $4
-                """,
-                ending.progress,
-                "ended" if ending.should_end else "active",
-                ending.ending_summary,
-                game_id,
-            )
-            await conn.execute(
-                "UPDATE agent_states SET turn_count = $1, updated_at = NOW() WHERE game_id = $2",
-                new_turn_number, game_id,
-            )
-
-    # --- Update story memory: best-effort, AFTER the turn is safely committed ---
-    # Skipped on the final turn: there are no future turns to remember for.
-    if not ending.should_end:
-        try:
-            await update_memory(state, result["story_segment"], new_turn_number)
-        except Exception:
-            logger.exception(
-                "Memory update failed for game %s turn %s", game_id, new_turn_number
-            )
+        # --- Run the turn pipeline (see orchestrator/graph.py for the order and failure policy) ---
+    final = await story_graph.ainvoke(state)
 
     return {
-        "turn_id": str(turn["id"]),
-        "story_segment": result["story_segment"],
-        # The story is over: no choices to offer. (They're still stored on the turn row.)
-        "choices": [] if ending.should_end else result["choices"],
-        "progress": ending.progress,
-        "should_end": ending.should_end,
-        "ending_type": ending.ending_type,
-        "ending_summary": ending.ending_summary,
+        "turn_id": final["turn_id"],
+        "story_segment": final["story_segment"],
+        "choices": [] if final["should_end"] else final["choices"],
+        "progress": final["progress"],
+        "should_end": final["should_end"],
+        "ending_type": final["ending_type"],
+        "ending_summary": final["ending_summary"],
     }

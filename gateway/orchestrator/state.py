@@ -34,3 +34,8 @@ class StoryState(TypedDict):
     # --- Ending (Ending Evaluator fills this in Phase 4; defaults for now) ---
     should_end: bool
     ending_summary: Optional[str]
+
+
+    turn_number: int               # the number of the turn being produced (turn_count + 1)
+    turn_id: Optional[str]         # set by the commit node
+    ending_type: Optional[str]     # "progress_100" | "turn_limit" | None
