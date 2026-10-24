@@ -18,6 +18,7 @@ async def generate_story_turn(state: StoryState) -> dict:
         "world_facts": state["world_facts"],
         "characters": state["characters"],
         "retrieved_lore": state["retrieved_lore"],
+        "user_tier": state["user_tier"],     # trusted: from the JWT; the agent injects it into tool calls
     }
     data = await call_agent(settings.NARRATIVE_DIRECTOR_URL, payload)
     return NarrativeResult.model_validate(data).model_dump()

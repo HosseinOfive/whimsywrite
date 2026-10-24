@@ -102,13 +102,14 @@ services:
       - "8003:8003"
     environment:
       - STORY_TOOLS_URL=http://story-tools:9001/mcp
-      - CHARACTER_TOOLS_URL=http://character-tools:9003/mcp
+      - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
       - A2A_PUBLIC_URL=http://narrative-director:8003
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
     depends_on:
       - story-tools
-      - character-tools
+      - knowledge-tools
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/.well-known/agent-card.json', timeout=2)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://narrative-director:8003/.well-known/agent-card.json', timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 5

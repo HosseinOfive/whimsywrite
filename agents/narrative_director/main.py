@@ -9,7 +9,9 @@ from a2a.server.tasks import InMemoryTaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
 
 from executor import NarrativeDirectorExecutor
+import logging
 
+logging.basicConfig(level=logging.INFO)
 HOST = os.getenv("A2A_HOST", "127.0.0.1")
 PORT = int(os.getenv("A2A_PORT", "8003"))
 # The URL *callers* should use. Not the same as HOST: in Docker we listen on 0.0.0.0
