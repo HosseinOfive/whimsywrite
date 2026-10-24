@@ -9,11 +9,10 @@ from gateway.middleware.auth import get_current_user, CurrentUser
 from gateway.orchestrator.state import StoryState
 from gateway.models.game import GameCreate, TurnSubmit
 from gateway.models.game import GameSummary
-import json
 import logging
 from gateway.services.lore_client import search_lore
-from gateway.services.memory_client import save_memory
-from gateway.services.story_client import extract_memory, generate_story_turn
+from gateway.services.memory_client import  update_memory
+from gateway.services.story_client import generate_story_turn
 from gateway.services.ending_client import evaluate_ending 
 
 logger = logging.getLogger(__name__)
@@ -219,8 +218,7 @@ async def submit_turn(
     # Skipped on the final turn: there are no future turns to remember for.
     if not ending.should_end:
         try:
-            memory = await extract_memory(state, result["story_segment"], new_turn_number)
-            await save_memory(game_id, memory["new_facts"], memory["characters"])
+            await update_memory(state, result["story_segment"], new_turn_number)
         except Exception:
             logger.exception(
                 "Memory update failed for game %s turn %s", game_id, new_turn_number

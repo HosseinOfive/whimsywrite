@@ -1,20 +1,17 @@
-"""Gateway-side client for the character_tools MCP server."""
-from mcp import Client
-
 from gateway.config import settings
-from gateway.services.mcp_client import unwrap
+from gateway.orchestrator.state import StoryState
+from gateway.services.a2a_client import call_agent
 
 
-async def save_memory(game_id: str, new_facts: list[str], characters: list[dict]) -> None:
-    """Persist one turn's memory changes. One session, two tool calls."""
-    async with Client(settings.CHARACTER_TOOLS_URL) as client:
-        if new_facts:
-            result = await client.call_tool(
-                "update_world_facts", {"game_id": game_id, "new_facts": new_facts}
-            )
-            unwrap(result, "update_world_facts")
-
-        result = await client.call_tool(
-            "update_characters", {"game_id": game_id, "characters": characters}
-        )
-        unwrap(result, "update_characters")
+async def update_memory(state: StoryState, story_segment: str, turn_number: int) -> dict:
+    """Post-commit memory maintenance, delegated to the Character Director. Best-effort at the call site."""
+    payload = {
+        "game_id": str(state["game_id"]),
+        "genre": state["genre"],
+        "turn_number": turn_number,
+        "user_choice": state["user_choice"],
+        "story_segment": story_segment,
+        "world_facts": state["world_facts"],
+        "characters": state["characters"],
+    }
+    return await call_agent(settings.CHARACTER_DIRECTOR_URL, payload)
