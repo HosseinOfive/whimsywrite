@@ -9,10 +9,19 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
+import hashlib
 
+from openai import AsyncOpenAI
+from pinecone import DenseVectorQuery
+from pinecone import AsyncPinecone
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from pydantic import BaseModel
+
+EMBED_MODEL = "text-embedding-3-small"  # 1536 dims; must match the index
+MIN_SCORE = 0.25  # measured for EMBED_MODEL (scripts/test_search.py); re-measure if the model changes
+VECTOR_FIELD = "embedding"              # contract with scripts/create_index.py
+
 
 Tier = Literal["free", "premium", "admin"]
 
@@ -56,6 +65,42 @@ class InMemoryLoreStore:
         return [c.text for c in ranked[:top_k]]
 
 
+class PineconeLoreStore:
+    """Same interface as InMemoryLoreStore. Embedding is an internal detail."""
+
+    def __init__(self, index, openai_client: AsyncOpenAI):
+        self._index = index
+        self._openai = openai_client
+
+    async def _embed(self, text: str) -> list[float]:
+        response = await self._openai.embeddings.create(model=EMBED_MODEL, input=text)
+        return response.data[0].embedding
+
+    async def search(self, query: str, genre: str, allowed_tiers: list[str], top_k: int) -> list[str]:
+        vector = await self._embed(query)
+        response = await self._index.documents.search(
+            namespace=genre,
+            score_by=[DenseVectorQuery(field=VECTOR_FIELD, values=vector)],
+            top_k=top_k,
+            include_fields=["text"],
+            filter={"tier_required": {"$in": allowed_tiers}},  # RBAC at the vector layer
+        )
+        return [m.text for m in response.matches if m.score >= MIN_SCORE]
+
+    async def add(self, chunk: LoreChunk) -> None:
+        vector = await self._embed(chunk.text)
+        digest = hashlib.sha256(chunk.text.encode()).hexdigest()[:16]
+        await self._index.documents.upsert(
+            namespace=chunk.genre,
+            documents=[{
+                "_id": f"{chunk.document}-{digest}",
+                VECTOR_FIELD: vector,
+                "text": chunk.text,
+                "document": chunk.document,
+                "tier_required": chunk.tier_required,
+            }],
+        )
+
 SEED_LORE = [
     LoreChunk(genre="cyberpunk", document="corporations", tier_required="free",
               text="MegaCorp controls most of Neo-Tokyo's power grid and polices its own districts."),
@@ -72,12 +117,16 @@ class AppContext:
 
 
 @asynccontextmanager
-async def lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
-    store = InMemoryLoreStore()
-    for chunk in SEED_LORE:
-        store.add(chunk)
-    yield AppContext(store=store)
-
+async def lifespan(server) -> AsyncIterator[AppContext]:
+    openai_client = AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"])   # fail closed
+    pc = AsyncPinecone(api_key=os.environ["PINECONE_API_KEY"])
+    try:
+        index = await pc.index(host=os.environ["PINECONE_HOST"])  # by host: no lookup call
+        async with index:
+            yield AppContext(store=PineconeLoreStore(index, openai_client))
+    finally:
+        await pc.close()
+        await openai_client.close()
 
 mcp = MCPServer("knowledge-tools", lifespan=lifespan)
 
@@ -96,7 +145,7 @@ async def search_lore(
     """
     store = ctx.request_context.lifespan_context.store
     allowed = TIER_ACCESS[user_tier]
-    return store.search(query, genre, allowed, top_k)
+    return  await store.search(query, genre, allowed, top_k)
 
 
 @mcp.tool()
@@ -109,7 +158,7 @@ async def upload_lore(
 ) -> bool:
     """Add a lore passage to the library. Admin-only: the gateway enforces who may call this."""
     store = ctx.request_context.lifespan_context.store
-    store.add(LoreChunk(text=text, genre=genre, document=document_name, tier_required=tier_required))
+    await store.add(LoreChunk(text=text, genre=genre, document=document_name, tier_required=tier_required))
     return True
 
 
