@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime
 from typing import Literal
 
@@ -9,6 +9,7 @@ class GameCreate(BaseModel):
 
 class TurnSubmit(BaseModel):
     choice: str   # the user's pick. Empty string "" for the opening turn.
+    turn_number : int = Field(ge=1)
 
 class GameSummary(BaseModel):
     id: str

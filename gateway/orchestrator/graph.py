@@ -12,7 +12,7 @@ from gateway.services.lore_client import search_lore
 from gateway.services.memory_client import update_memory
 from gateway.services.story_client import generate_story_turn
 
-logger = logging.getLogger("getway.graph")
+logger = logging.getLogger(__name__)
 
 # the nodes each retruns the changes
 
@@ -66,18 +66,20 @@ async def commit(state: StoryState) -> dict:
             await conn.execute(
                 """
                 UPDATE games
-                SET progress = $1, status = $2, ending_summary = $3, updated_at = NOW()
-                WHERE id = $4
+                SET progress = $1, status = $2, ending_summary = $3, ending_type = $4, updated_at = NOW()
+                WHERE id = $5
                 """,
                 state["progress"],
                 "ended" if state["should_end"] else "active",
                 state["ending_summary"],
+                state["ending_type"],
                 state["game_id"],
             )
             await conn.execute(
                 "UPDATE agent_states SET turn_count = $1, updated_at = NOW() WHERE game_id = $2",
                 state["turn_number"], state["game_id"],
             )
+
     return {"turn_id": str(turn["id"])}
 
 

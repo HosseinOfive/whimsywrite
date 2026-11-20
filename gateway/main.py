@@ -12,6 +12,11 @@ from fastapi.responses import JSONResponse
 
 from gateway.services.a2a_client import AgentError
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(levelname)s:     %(name)s - %(message)s",
+)
+
 logger = logging.getLogger("gateway")
 
 

@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS audio_cache (
 );
 
 ALTER TABLE games ADD COLUMN IF NOT EXISTS ending_summary TEXT;
-
+ALTER TABLE games ADD COLUMN IF NOT EXISTS ending_type VARCHAR(20);
 """
 
 async def main():

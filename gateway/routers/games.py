@@ -2,6 +2,8 @@
 """
 Game routes. Phase 2: create a game, then play turns through it.
 """
+import json
+import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
 from typing import Literal 
 from gateway.database import get_pool
@@ -10,10 +12,6 @@ from gateway.orchestrator.state import StoryState
 from gateway.models.game import GameCreate, TurnSubmit
 from gateway.models.game import GameSummary
 import logging
-from gateway.services.lore_client import search_lore
-from gateway.services.memory_client import  update_memory
-from gateway.services.story_client import generate_story_turn
-from gateway.services.ending_client import evaluate_ending 
 from gateway.orchestrator.graph import story_graph
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -100,6 +98,23 @@ async def list_games(
         rows = await conn.fetch(query, current_user.id, status)
 
     return [{**dict(row), "id": str(row["id"])} for row in rows]
+def _turn_response(*, turn_id, story_segment, choices, progress,
+                   should_end, ending_type, ending_summary) -> dict:
+    """One response shape for live turns and replays, so a client can't tell them apart."""
+    return {
+        "turn_id": turn_id,
+        "story_segment": story_segment,
+        "choices": [] if should_end else choices,
+        "progress": progress,
+        "should_end": should_end,
+        "ending_type": ending_type,
+        "ending_summary": ending_summary,
+    }
+
+
+def _conflict(message: str, turn_count: int) -> HTTPException:
+    # turn_count lets the client resync: the next valid submit is turn_count + 1.
+    return HTTPException(status_code=409, detail={"error": message, "turn_count": turn_count})
 
 
 @router.post("/{game_id}/turn")
@@ -107,18 +122,21 @@ async def submit_turn(
     game_id: str,
     payload: TurnSubmit,
     current_user: CurrentUser = Depends(get_current_user),
-    
 ):
     """
-    The core loop. Load state -> generate next beat -> persist -> return.
+    The core loop, with optimistic concurrency on turn_number:
+      turn_number == turn_count + 1 -> new turn (run the pipeline)
+      turn_number == turn_count     -> retry: replay the committed turn if the choice matches
+      anything else                 -> 409 (stale client)
+    Postgres UNIQUE (game_id, turn_number) is the backstop for races between check and commit.
     """
     pool = get_pool()
 
     async with pool.acquire() as conn:
-        # --- Load game, verify ownership + active status, get genre name ---
         game = await conn.fetchrow(
             """
-            SELECT g.id, g.progress, g.status, ge.name AS genre_name
+            SELECT g.id, g.progress, g.status, g.ending_summary, g.ending_type,
+                   ge.name AS genre_name
             FROM games g
             JOIN genres ge ON ge.id = g.genre_id
             WHERE g.id = $1 AND g.user_id = $2
@@ -126,23 +144,49 @@ async def submit_turn(
             game_id, current_user.id,
         )
         if not game:
-            # Either the game doesn't exist OR it isn't this user's.
-            # We return the same 404 for both -- never reveal that a game
-            # exists but belongs to someone else (same anti-enumeration
-            # instinct as the login route).
+            # Same 404 for "doesn't exist" and "not yours" -- no enumeration.
             raise HTTPException(status_code=404, detail="Game not found.")
-        if game["status"] == "ended":
-            raise HTTPException(status_code=400, detail="This story has already ended.")
 
-        # --- Load the companion agent_state ---
         agent_state = await conn.fetchrow(
             "SELECT world_facts, characters, turn_count FROM agent_states WHERE game_id = $1",
             game_id,
         )
+        turn_count = agent_state["turn_count"]
 
-        # --- Assemble the StoryState the engine expects ---
-        # asyncpg returns JSONB columns as strings; parse them into Python.
-        import json
+        # --- Retry of the latest committed turn -> replay from Postgres, no OpenAI call. ---
+        # Must run BEFORE the "ended" guard: a retried final turn should get its ending back, not a 400.
+        if payload.turn_number == turn_count:
+            last = await conn.fetchrow(
+                """
+                SELECT id, user_choice, story_segment, choices
+                FROM turns WHERE game_id = $1 AND turn_number = $2
+                """,
+                game_id, turn_count,
+            )
+            # The opening turn stores NULL; the client sends "".
+            if last and (last["user_choice"] or "") == payload.choice:
+                logger.info("turn replay game=%s turn=%s", game_id, turn_count)
+                should_end = game["status"] == "ended"
+                return _turn_response(
+                    turn_id=str(last["id"]),
+                    story_segment=last["story_segment"],
+                    choices=json.loads(last["choices"]),
+                    progress=game["progress"],
+                    should_end=should_end,
+                    ending_type=game["ending_type"],
+                    ending_summary=game["ending_summary"],
+                )
+            raise _conflict(f"Turn {turn_count} was already played with a different choice.", turn_count)
+
+        if payload.turn_number != turn_count + 1:
+            raise _conflict(
+                f"Turn {payload.turn_number} is out of date; this game is on turn {turn_count}.",
+                turn_count,
+            )
+
+        if game["status"] == "ended":
+            raise HTTPException(status_code=400, detail="This story has already ended.")
+
         state: StoryState = {
             "user_choice": payload.choice,
             "genre": game["genre_name"],
@@ -150,7 +194,7 @@ async def submit_turn(
             "game_id": game_id,
             "world_facts": json.loads(agent_state["world_facts"]),
             "characters": json.loads(agent_state["characters"]),
-            "turn_count": agent_state["turn_count"],
+            "turn_count": turn_count,
             "progress": game["progress"],
             "retrieved_lore": [],
             "story_segment": "",
@@ -158,19 +202,26 @@ async def submit_turn(
             "progress_delta": 0,
             "should_end": False,
             "ending_summary": None,
-            "turn_number": agent_state["turn_count"] + 1,
+            "turn_number": payload.turn_number,
             "turn_id": None,
             "ending_type": None,
         }
-        # --- Run the turn pipeline (see orchestrator/graph.py for the order and failure policy) ---
-    final = await story_graph.ainvoke(state)
+    # Connection released here -- never hold it during the slow pipeline.
 
-    return {
-        "turn_id": final["turn_id"],
-        "story_segment": final["story_segment"],
-        "choices": [] if final["should_end"] else final["choices"],
-        "progress": final["progress"],
-        "should_end": final["should_end"],
-        "ending_type": final["ending_type"],
-        "ending_summary": final["ending_summary"],
-    }
+    try:
+        final = await story_graph.ainvoke(state)
+    except asyncpg.UniqueViolationError:
+        # Another request committed this turn between our check and our commit.
+        # The transaction rolled back, so nothing is corrupt; tell the client to resync.
+        logger.info("turn conflict (lost race) game=%s turn=%s", game_id, payload.turn_number)
+        raise _conflict("This turn was just played by another request.", payload.turn_number)
+
+    return _turn_response(
+        turn_id=final["turn_id"],
+        story_segment=final["story_segment"],
+        choices=final["choices"],
+        progress=final["progress"],
+        should_end=final["should_end"],
+        ending_type=final["ending_type"],
+        ending_summary=final["ending_summary"],
+    )
