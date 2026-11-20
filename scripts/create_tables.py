@@ -7,8 +7,6 @@ Usage (from project root, with gateway venv active):
 """
 import asyncio
 import os
-from tkinter.tix import TEXT
-
 import asyncpg
 
 # Read the database connection details from the environment.
@@ -59,13 +57,14 @@ CREATE TABLE IF NOT EXISTS agent_states (
 
 CREATE TABLE IF NOT EXISTS turns (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    game_id UUID REFERENCES games(id) ON DELETE CASCADE,
+    game_id UUID NOT NULL REFERENCES games(id) ON DELETE CASCADE,
     turn_number INTEGER NOT NULL,
     user_choice TEXT,
     story_segment TEXT NOT NULL,
     choices JSONB NOT NULL,
     progress_delta INTEGER DEFAULT 0,
-    created_at TIMESTAMP DEFAULT NOW()
+    created_at TIMESTAMP DEFAULT NOW(),
+    CONSTRAINT turns_game_turn_unique UNIQUE (game_id, turn_number)
 );
 
 CREATE TABLE IF NOT EXISTS audio_cache (
