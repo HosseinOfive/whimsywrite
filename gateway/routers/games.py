@@ -13,6 +13,16 @@ from gateway.models.game import GameCreate, TurnSubmit
 from gateway.models.game import GameSummary
 import logging
 from gateway.orchestrator.graph import story_graph
+from uuid import UUID
+from gateway.services.locks import LockBusy, redis_lock
+
+# Must exceed the worst-case pipeline time. If a turn ever runs longer, the lock
+# expires and a duplicate may start, and the UNIQUE constraint still protects the data.
+TURN_LOCK_TTL_SECONDS = 120
+
+
+
+
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
@@ -119,7 +129,7 @@ def _conflict(message: str, turn_count: int) -> HTTPException:
 
 @router.post("/{game_id}/turn")
 async def submit_turn(
-    game_id: str,
+    game_id: UUID,
     payload: TurnSubmit,
     current_user: CurrentUser = Depends(get_current_user),
 ):
@@ -191,8 +201,7 @@ async def submit_turn(
             "user_choice": payload.choice,
             "genre": game["genre_name"],
             "user_tier": current_user.tier,
-            "game_id": game_id,
-            "world_facts": json.loads(agent_state["world_facts"]),
+            "game_id": str(game_id),            "world_facts": json.loads(agent_state["world_facts"]),
             "characters": json.loads(agent_state["characters"]),
             "turn_count": turn_count,
             "progress": game["progress"],
@@ -205,11 +214,20 @@ async def submit_turn(
             "turn_number": payload.turn_number,
             "turn_id": None,
             "ending_type": None,
+
         }
     # Connection released here -- never hold it during the slow pipeline.
 
+    # Built only after the ownership check above, so callers can't create
+    # lock keys for games that aren't theirs.
+    lock_key = f"lock:turn:{game_id}:{payload.turn_number}"
     try:
-        final = await story_graph.ainvoke(state)
+        async with redis_lock(lock_key, TURN_LOCK_TTL_SECONDS):
+            final = await story_graph.ainvoke(state)
+    except LockBusy:
+        # Duplicate submit while the first is still generating: fail fast, pay nothing.
+        logger.info("turn lock busy (duplicate in flight) game=%s turn=%s", game_id, payload.turn_number)
+        raise _conflict("This turn is already being generated. Retry in a moment.", turn_count)
     except asyncpg.UniqueViolationError:
         # Another request committed this turn between our check and our commit.
         # The transaction rolled back, so nothing is corrupt; tell the client to resync.

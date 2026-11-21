@@ -9,6 +9,7 @@ import logging
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from gateway.redis_client import connect_redis, disconnect_redis
 
 from gateway.services.a2a_client import AgentError
 
@@ -22,10 +23,11 @@ logger = logging.getLogger("gateway")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await connect_db()      # runs once on startup
+    await connect_db()       # runs once on startup
+    connect_redis()          # lazy: no network I/O, so a down Redis can't block startup
     yield
-    await disconnect_db()   # runs once on shutdown
-
+    await disconnect_redis() # shutdown in reverse order of startup
+    await disconnect_db()
 
 app = FastAPI(title="StoryForge 2.0 API", version="2.0.0", lifespan=lifespan)
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
@@ -55,5 +57,6 @@ async def db_test():
         result = await conn.fetchval("SELECT COUNT(*) FROM users")
     return {"database": "connected", "user_count": result}
 
+ 
 app.include_router(games.router, prefix="/games", tags=["games"])
 app.include_router(narration.router, prefix="/narrate", tags=["narration"])

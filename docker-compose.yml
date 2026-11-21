@@ -52,6 +52,7 @@ services:
       - ENDING_EVALUATOR_URL=http://ending-evaluator:8004
       - WORLD_BUILDER_URL=http://world-builder:8001
       - CHARACTER_DIRECTOR_URL=http://character-director:8002
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
     volumes:
       - audio_data:/audio:ro
     depends_on:
@@ -66,6 +67,8 @@ services:
       world-builder: 
         condition: service_started
       character-director:
+        condition: service_started
+      redis:
         condition: service_started
   redis:
     image: redis:7-alpine

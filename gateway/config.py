@@ -1,6 +1,7 @@
 import os
 from dotenv import load_dotenv
 load_dotenv()
+
 class Settings:
     POSTGRES_USER = os.getenv("POSTGRES_USER", "postgres")
     POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
@@ -18,6 +19,9 @@ class Settings:
     NARRATIVE_DIRECTOR_URL = os.getenv("NARRATIVE_DIRECTOR_URL", "http://127.0.0.1:8003")
     ENDING_EVALUATOR_URL = os.getenv("ENDING_EVALUATOR_URL", "http://127.0.0.1:8004")
     CHARACTER_DIRECTOR_URL = os.getenv("CHARACTER_DIRECTOR_URL", "http://127.0.0.1:8002")
+    # Not published to the host, so this default only matters for host-side runs,
+    # where it fails -> the turn lock fails open (by design).
+    REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     @property
     def database_url(self):
         return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
