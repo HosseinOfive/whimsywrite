@@ -9,7 +9,7 @@ class LoreResult(BaseModel):
 
 async def search_lore(state: StoryState) -> list[str]:
     payload = {
-        "genre": state.genre,
+        "genre": state["genre"],
         "user_tier": state["user_tier"],
         "user_choice": state["user_choice"],
         "world_facts": state["world_facts"],
