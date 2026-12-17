@@ -81,6 +81,7 @@ async def write_ending(req: EndingInput, ending_type: EndingType) -> str:
             "history": history,
             "world_facts": req.world_facts,
             "characters": req.characters,
+            "user_tier": req.user_tier,          # from the JWT, for cost attribution
         }), "generate_ending")
     return out["ending_summary"]
 

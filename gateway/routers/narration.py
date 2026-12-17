@@ -35,7 +35,9 @@ async def narrate_turn(
         raise HTTPException(status_code=404, detail="Turn not found.")
 
     try:
-        path = await get_narration_path(str(turn_id), row["story_segment"], row["genre"])
+        path = await get_narration_path(
+            str(turn_id), row["story_segment"], row["genre"], current_user.tier,
+        )
     except Exception:
         logger.exception("Narration failed for turn %s", turn_id)
         raise HTTPException(status_code=503, detail="Narration is temporarily unavailable.")

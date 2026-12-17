@@ -7,19 +7,19 @@ TTS_MODEL = "gpt-4o-mini-tts"
 TTS_CALLS = Counter(
     "sf2_tts_calls_total",
     "OpenAI text-to-speech generations",
-    ["model"],
+    ["model", "user_tier"],
 )
 
 TTS_CHARS = Counter(
     "sf2_tts_input_chars_total",
     "Characters of text sent to text-to-speech",
-    ["model"],
+    ["model", "user_tier"],
 )
 
 TTS_COST_EST = Counter(
     "sf2_tts_cost_usd_estimated_total",
     "Estimated TTS spend (the speech API returns no usage)",
-    ["model"],
+    ["model", "user_tier"],
 )
 
 # Successful narration outcomes only. Failures are counted gateway-side as
@@ -41,6 +41,17 @@ REDIS_FAIL_OPEN = Counter(
 RESULTS = ("hit", "hit_file", "hit_after_lock", "waited", "generated")
 OPERATIONS = ("audio_lookup", "audio_lock", "audio_index", "audio_release")
 
+# Narration is premium/admin only, but label every tier anyway: a "free" series
+# that stops being flat is a bug in the tier gate, and a panel can only show
+# that if the series exists.
+TIERS = ("free", "premium", "admin", "unknown")
+
+
+def normalize_tier(value) -> str:
+    """Validate against the fixed set BEFORE it becomes a label, so a junk value
+    from a caller can never create a new time series."""
+    return value if value in TIERS else "unknown"
+
 # Pre-create every label combination so the series exist at 0. Without this,
 # rate() over a never-yet-incremented series returns nothing and the ratio
 # panels break until the first event of each kind.
@@ -49,14 +60,16 @@ for _r in RESULTS:
 for _o in OPERATIONS:
     REDIS_FAIL_OPEN.labels(_o)
 for _c in (TTS_CALLS, TTS_CHARS, TTS_COST_EST):
-    _c.labels(TTS_MODEL)
+    for _t in TIERS:
+        _c.labels(TTS_MODEL, _t)
 
 CHARS_PER_MINUTE = 900       # ~150 spoken words/min x ~6 chars per word
 USD_PER_MINUTE = 0.015       # OpenAI's published estimate for gpt-4o-mini-tts
 
 
-def record_tts(model: str, text: str) -> None:
+def record_tts(model: str, text: str, user_tier: str) -> None:
     n = len(text)
-    TTS_CALLS.labels(model).inc()
-    TTS_CHARS.labels(model).inc(n)
-    TTS_COST_EST.labels(model).inc(n / CHARS_PER_MINUTE * USD_PER_MINUTE)
+    tier = normalize_tier(user_tier)
+    TTS_CALLS.labels(model, tier).inc()
+    TTS_CHARS.labels(model, tier).inc(n)
+    TTS_COST_EST.labels(model, tier).inc(n / CHARS_PER_MINUTE * USD_PER_MINUTE)

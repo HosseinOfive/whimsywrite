@@ -99,9 +99,13 @@ async def _wait_for_file(cache: redis.Redis, lock_key: str, path: Path) -> str:
 
 @mcp.tool()
 async def generate_narration(
-    turn_id: UUID, text: str, genre: str, ctx: Context[AppContext]
+    turn_id: UUID, text: str, genre: str, ctx: Context[AppContext],
+    user_tier: str = "unknown",
 ) -> str:
-    """Return the audio file path for a story turn's narration, generating it only if needed."""
+    """Return the audio file path for a story turn's narration, generating it only if needed.
+
+    user_tier is injected by the gateway from the JWT, for cost attribution only.
+    """
     cache = ctx.request_context.lifespan_context.cache
     key = f"audio:{turn_id}"
     path = AUDIO_DIR / f"{turn_id}.mp3"
@@ -152,7 +156,7 @@ async def generate_narration(
                 instructions=NARRATOR_STYLE.get(genre, "Narrate clearly and expressively."),
             )
             # Billed the moment the call returned, so record before the write.
-            record_tts(TTS_MODEL, text)
+            record_tts(TTS_MODEL, text, user_tier)
             # Atomic write: readers see no file or the whole file, never a partial mp3.
             tmp = AUDIO_DIR / f"{turn_id}.{token}.tmp"
             tmp.write_bytes(speech.content)

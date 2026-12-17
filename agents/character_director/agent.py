@@ -1,5 +1,5 @@
 import os
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from mcp import Client
@@ -8,9 +8,12 @@ from pydantic import BaseModel, Field
 STORY_TOOLS_URL = os.getenv("STORY_TOOLS_URL", "http://127.0.0.1:9001/mcp")
 CHARACTER_TOOLS_URL = os.getenv("CHARACTER_TOOLS_URL", "http://127.0.0.1:9003/mcp")
 
+Tier = Literal["free", "premium", "admin"]
+
 
 class MemoryInput(BaseModel):
     game_id: UUID                       # from the gateway, AFTER its ownership check
+    user_tier: Tier                     # from the JWT via the gateway, never from a model
     genre: str
     turn_number: int = Field(ge=1)
     user_choice: str = ""
@@ -41,6 +44,7 @@ async def run_memory(req: MemoryInput) -> MemoryOutput:
             "turn_number": req.turn_number,
             "existing_facts": req.world_facts,
             "characters": req.characters,
+            "user_tier": req.user_tier,
         }), "extract_memory")
 
     # 2. Persistence: one session, two writes. character-tools is the only writer of these columns.

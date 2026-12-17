@@ -8,7 +8,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from openai import AsyncOpenAI
 from pydantic import BaseModel
-from metrics import record_usage 
+from metrics import record_usage
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from starlette.requests import Request
 from starlette.responses import Response
@@ -109,11 +109,15 @@ async def generate_story(
     world_facts: list[str],
     characters: list[dict],
     retrieved_lore: list[str],
+    user_tier: str = "unknown",
 ) -> StoryOutput:
     """Generate the next story segment and 3 choices for the player.
 
     Pass an empty user_choice for the opening scene. Uses established
     world facts, characters, and retrieved lore to stay consistent.
+
+    user_tier is injected by server code from the JWT for cost attribution only;
+    it never reaches the model and the model can never set it.
     """
     if user_choice:
         user_msg = (
@@ -132,7 +136,7 @@ async def generate_story(
         ],
         response_format=StoryOutput,
     )
-    record_usage("generate_story", "gpt-4o", completion.usage)
+    record_usage("generate_story", "gpt-4o", completion.usage, user_tier)
     return take_parsed(completion, "generate_story")
 
 
@@ -163,10 +167,14 @@ async def extract_memory(
     turn_number: int,
     existing_facts: list[str],
     characters: list[Character],
+    user_tier: str = "unknown",
 ) -> MemoryUpdate:
     """Read a new story segment and extract new world facts and the updated character cast.
 
     Uses a small, cheap model: this is analysis, not creative writing.
+
+    user_tier is injected by server code from the JWT for cost attribution only;
+    it never reaches the model and the model can never set it.
     """
     existing_cast = [c.model_dump() for c in characters]
     user_msg = (
@@ -186,7 +194,7 @@ async def extract_memory(
         ],
         response_format=MemoryUpdate,
     )
-    record_usage("extract_memory", "gpt-4o-mini", completion.usage)
+    record_usage("extract_memory", "gpt-4o-mini", completion.usage, user_tier)
     return take_parsed(completion, "extract_memory")
 
 # --- generate_ending ---
@@ -222,11 +230,15 @@ async def generate_ending(
     history: list[TurnRecord],
     world_facts: list[str],
     characters: list[Character],
+    user_tier: str = "unknown",
 ) -> EndingOutput:
     """Write the final scene and a short reflection on the whole story.
 
     ending_type explains WHY it ends: a natural climax, or a turn limit.
     history must include every turn, including the final one.
+
+    user_tier is injected by server code from the JWT for cost attribution only;
+    it never reaches the model and the model can never set it.
     """
     if not history:
         raise ToolError("generate_ending: history is empty")
@@ -258,7 +270,7 @@ Stay consistent with the established facts and characters."""
         ],
         response_format=EndingOutput,
     )
-    record_usage("generate_ending", "gpt-4o", completion.usage)
+    record_usage("generate_ending", "gpt-4o", completion.usage, user_tier)
     return take_parsed(completion, "generate_ending")
 
 

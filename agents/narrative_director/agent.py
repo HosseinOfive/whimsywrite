@@ -154,6 +154,9 @@ async def run_narrative(req: NarrativeInput) -> NarrativeOutput:
         result = await client.call_tool("generate_story", {
             **req.model_dump(exclude={"user_tier", "retrieved_lore"}),
             "retrieved_lore": lore,
+            # Re-added explicitly, AFTER the exclude, so it is visibly code-set:
+            # the planner model never sees or supplies this.
+            "user_tier": req.user_tier,
         })
     if result.is_error:
         raise RuntimeError(f"generate_story failed: {result.content}")

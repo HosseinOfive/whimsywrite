@@ -54,7 +54,10 @@ class InMemoryLoreStore:
     def add(self, chunk: LoreChunk) -> None:
         self._chunks.append(chunk)
 
-    def search(self, query: str, genre: str, allowed_tiers: list[str], top_k: int) -> list[str]:
+    def search(
+        self, query: str, genre: str, allowed_tiers: list[str], top_k: int,
+        user_tier: str = "unknown",
+    ) -> list[str]:
         # 1. FILTER: chunks the caller isn't allowed to see never become candidates.
         candidates = [
             c for c in self._chunks
@@ -77,13 +80,15 @@ class PineconeLoreStore:
         self._index = index
         self._openai = openai_client
 
-    async def _embed(self, text: str) -> list[float]:
+    async def _embed(self, text: str, tool: str, user_tier: str) -> list[float]:
         response = await self._openai.embeddings.create(model=EMBED_MODEL, input=text)
-        record_usage("embed_text", EMBED_MODEL, response.usage)
+        record_usage(tool, EMBED_MODEL, response.usage, user_tier)
         return response.data[0].embedding
 
-    async def search(self, query: str, genre: str, allowed_tiers: list[str], top_k: int) -> list[str]:
-        vector = await self._embed(query)
+    async def search(
+        self, query: str, genre: str, allowed_tiers: list[str], top_k: int, user_tier: str
+    ) -> list[str]:
+        vector = await self._embed(query, "search_lore", user_tier)
         response = await self._index.documents.search(
             namespace=genre,
             score_by=[DenseVectorQuery(field=VECTOR_FIELD, values=vector)],
@@ -94,7 +99,7 @@ class PineconeLoreStore:
         return [m.text for m in response.matches if m.score >= MIN_SCORE]
 
     async def add(self, chunk: LoreChunk) -> None:
-        vector = await self._embed(chunk.text)
+        vector = await self._embed(chunk.text, "upload_lore", "unknown")
         digest = hashlib.sha256(chunk.text.encode()).hexdigest()[:16]
         await self._index.documents.upsert(
             namespace=chunk.genre,
@@ -151,7 +156,7 @@ async def search_lore(
     """
     store = ctx.request_context.lifespan_context.store
     allowed = TIER_ACCESS[user_tier]
-    return  await store.search(query, genre, allowed, top_k)
+    return await store.search(query, genre, allowed, top_k, user_tier)
 
 
 @mcp.tool()
