@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
 from gateway.database import get_pool
+from gateway.metrics import AUDIO_TOOLS, dependency
 from gateway.middleware.auth import CurrentUser, get_current_user
 from gateway.middleware.rbac import require_tier
 from gateway.services.audio_client import get_narration_path
@@ -35,9 +36,10 @@ async def narrate_turn(
         raise HTTPException(status_code=404, detail="Turn not found.")
 
     try:
-        path = await get_narration_path(
-            str(turn_id), row["story_segment"], row["genre"], current_user.tier,
-        )
+        async with dependency(AUDIO_TOOLS):
+            path = await get_narration_path(
+                str(turn_id), row["story_segment"], row["genre"], current_user.tier,
+            )
     except Exception:
         logger.exception("Narration failed for turn %s", turn_id)
         raise HTTPException(status_code=503, detail="Narration is temporarily unavailable.")

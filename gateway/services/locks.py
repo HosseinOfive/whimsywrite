@@ -9,7 +9,13 @@ from contextlib import asynccontextmanager
 
 from redis.exceptions import RedisError
 
-from gateway.metrics import REDIS_FAIL_OPEN
+from gateway.metrics import (
+    DEPENDENCY_ERRORS,
+    DEPENDENCY_POLICIES,
+    DEPENDENCY_CALLS,
+    REDIS,
+    REDIS_FAIL_OPEN,
+)
 from gateway.redis_client import get_redis
 
 logger = logging.getLogger(__name__)
@@ -36,21 +42,29 @@ async def redis_lock(key: str, ttl_seconds: int, operation: str):
     token = secrets.token_hex(16)   # proves ownership at release time
     have_lock = False
 
+    DEPENDENCY_CALLS.labels(REDIS).inc()
     try:
         # NX: set only if absent (exactly one winner). EX: auto-expire if we crash.
-        if not await client.set(key, token, nx=True, ex=ttl_seconds):
-            raise LockBusy(key)
-        have_lock = True
+        acquired = await client.set(key, token, nx=True, ex=ttl_seconds)
     except RedisError:
+        DEPENDENCY_ERRORS.labels(REDIS, DEPENDENCY_POLICIES[REDIS]).inc()
         REDIS_FAIL_OPEN.labels(operation).inc()
         logger.warning("Redis unavailable; running without lock %s (fail open)", key)
+    else:
+        # Losing the race is a normal outcome, not a dependency failure, so it is
+        # raised OUTSIDE the error counting above.
+        if not acquired:
+            raise LockBusy(key)
+        have_lock = True
 
     try:
         yield
     finally:
         if have_lock:
+            DEPENDENCY_CALLS.labels(REDIS).inc()
             try:
                 await client.eval(_RELEASE_IF_OWNER, 1, key, token)
             except RedisError:
+                DEPENDENCY_ERRORS.labels(REDIS, DEPENDENCY_POLICIES[REDIS]).inc()
                 REDIS_FAIL_OPEN.labels(f"{operation}_release").inc()
                 logger.warning("Could not release lock %s; it expires in %ss", key, ttl_seconds)

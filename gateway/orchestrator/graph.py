@@ -11,7 +11,7 @@ from gateway.services.ending_client import evaluate_ending
 from gateway.services.lore_client import search_lore
 from gateway.services.memory_client import update_memory
 from gateway.services.story_client import generate_story_turn
-from gateway.metrics import STORY_ENDINGS, timed_node
+from gateway.metrics import STORY_ENDINGS, dependency, timed_node
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 async def world_builder(state: StoryState) -> dict:
     """Best effort: a turn without a lore is still valid"""
     try:
-        return {"retrieved_lore": await search_lore(state)}
+        async with dependency("world_builder"):
+            return {"retrieved_lore": await search_lore(state)}
     except Exception:
         logger.exception("Lore retrieval failed for game %s; continuing without lore", state["game_id"])
         return {"retrieved_lore": []}
@@ -28,13 +29,15 @@ async def world_builder(state: StoryState) -> dict:
 @timed_node("narrative_director")
 async def narrative_director(state: StoryState) -> dict:
     """Essential: AgentError propagates -> 502, nothing committed."""
-    return await generate_story_turn(state)      # story_segment, choices, progress_delta
+    async with dependency("narrative_director"):
+        return await generate_story_turn(state)  # story_segment, choices, progress_delta
 
 @timed_node("ending_evaluator")
 async def ending_evaluator(state: StoryState) -> dict:
     """Essential: turn limits are an acess rule; they mist not lapse when a service os dpwn"""
     story = {"story_segment": state["story_segment"],"progress_delta": state["progress_delta"]}
-    ending = await evaluate_ending(state, story, state["turn_number"])
+    async with dependency("ending_evaluator"):
+        ending = await evaluate_ending(state, story, state["turn_number"])
     return {
         "progress_delta": ending.progress - state["progress"],
         "progress": ending.progress,
@@ -96,8 +99,10 @@ class MemoryResult(BaseModel):
 async def character_director(state: StoryState) -> dict:
     """Best-effort, AFTER commit: a forgetful story beats a corrupt one."""
     try:
-        data = await update_memory(state, state["story_segment"], state["turn_number"])
-        memory = MemoryResult.model_validate(data)
+        # validate inside, so a malformed payload counts as a dependency failure too
+        async with dependency("character_director"):
+            data = await update_memory(state, state["story_segment"], state["turn_number"])
+            memory = MemoryResult.model_validate(data)
         return {"world_facts": memory.world_facts, "characters": memory.characters}
     except Exception:
         logger.exception("Memory update failed for game %s turn %s", state["game_id"], state["turn_number"])

@@ -1,6 +1,7 @@
 """Prometheus metrics for the gateway. Import-time singletons: defining a metric
 twice in one process raises Duplicated timeseries."""
 import time
+from contextlib import asynccontextmanager
 from functools import wraps
 
 from prometheus_client import Counter, Gauge, Histogram
@@ -56,6 +57,40 @@ REDIS_FAIL_OPEN = Counter(
     ["operation"],
 )
 
+DEPENDENCY_CALLS = Counter(
+    "sf2_dependency_calls_total",
+    "Attempts to call an external dependency",
+    ["dependency"],
+)
+
+DEPENDENCY_ERRORS = Counter(
+    "sf2_dependency_errors_total",
+    "Dependency calls that failed, by how the caller handles failure",
+    ["dependency", "policy"],
+)
+
+ESSENTIAL = "essential"
+BEST_EFFORT = "best_effort"
+
+REDIS = "redis"
+AUDIO_TOOLS = "audio_tools"
+
+# The policy belongs to the CALL SITE, not to the dependency: world_builder is
+# best-effort because graph.py catches it and narrative_director is essential
+# because graph.py lets it propagate. Deriving the label from this one map means
+# two call sites can never disagree about the same dependency.
+#
+# lore retrieval is NOT a separate entry: lore_client.py IS the world_builder
+# call path, so a second label would be a duplicate series for one hop.
+DEPENDENCY_POLICIES = {
+    "world_builder": BEST_EFFORT,
+    "narrative_director": ESSENTIAL,
+    "ending_evaluator": ESSENTIAL,
+    "character_director": BEST_EFFORT,
+    AUDIO_TOOLS: ESSENTIAL,
+    REDIS: BEST_EFFORT,
+}
+
 AGENTS = ("world_builder", "narrative_director", "ending_evaluator", "character_director")
 OUTCOMES = ("ok", "error")
 
@@ -82,9 +117,30 @@ for _o in REDIS_OPERATIONS:
     REDIS_FAIL_OPEN.labels(_o)
 for _e in ENDING_TYPES:
     STORY_ENDINGS.labels(_e)
+# Only the real (dependency, policy) pair for each: a dependency has exactly one
+# policy at its call site, so pre-creating both would invent an empty series.
+for _d, _p in DEPENDENCY_POLICIES.items():
+    DEPENDENCY_CALLS.labels(_d)
+    DEPENDENCY_ERRORS.labels(_d, _p)
 for _a in AGENTS:
     for _o in OUTCOMES:
         AGENT_LATENCY.labels(agent=_a, outcome=_o)
+
+
+@asynccontextmanager
+async def dependency(name: str):
+    """Count one attempt, and count a failure on the way out.
+
+    Pairing both here means a call cannot be counted without its error path
+    being wired -- which matters most for the best-effort callers that catch,
+    log and continue, where timed_node() only ever sees a success.
+    """
+    DEPENDENCY_CALLS.labels(name).inc()
+    try:
+        yield
+    except Exception:
+        DEPENDENCY_ERRORS.labels(name, DEPENDENCY_POLICIES[name]).inc()
+        raise
 
 
 def timed_node(agent: str):
