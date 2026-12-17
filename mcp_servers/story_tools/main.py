@@ -8,7 +8,10 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from openai import AsyncOpenAI
 from pydantic import BaseModel
-
+from metrics import record_usage 
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+from starlette.requests import Request
+from starlette.responses import Response
 # Walk up from this file looking for a .env (local dev). In Docker there is
 # none: compose injects the variables, so this finds nothing and does nothing.
 _env_file = next(
@@ -22,7 +25,8 @@ if _env_file:
 SEGMENT_WORDS = "60-90 words"      # spec: "150-200 words"
 PROGRESS_MIN = 12                  # spec: 5
 PROGRESS_MAX = 25                  # spec: 15
-
+STORY_MODEL = "gpt-4o"
+CHEAP_MODEL = "gpt-4o-mini"
 mcp = MCPServer("story-tools")
 
 # One client per process, created once and reused.
@@ -128,6 +132,7 @@ async def generate_story(
         ],
         response_format=StoryOutput,
     )
+    record_usage("generate_story", "gpt-4o", completion.usage)
     return take_parsed(completion, "generate_story")
 
 
@@ -181,6 +186,7 @@ async def extract_memory(
         ],
         response_format=MemoryUpdate,
     )
+    record_usage("extract_memory", "gpt-4o-mini", completion.usage)
     return take_parsed(completion, "extract_memory")
 
 # --- generate_ending ---
@@ -252,7 +258,15 @@ Stay consistent with the established facts and characters."""
         ],
         response_format=EndingOutput,
     )
+    record_usage("generate_ending", "gpt-4o", completion.usage)
     return take_parsed(completion, "generate_ending")
+
+
+@mcp.custom_route("/metrics", methods=["GET"])
+async def metrics(request: Request) -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
 
 if __name__ == "__main__":
     mcp.run(

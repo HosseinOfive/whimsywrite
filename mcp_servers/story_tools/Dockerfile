@@ -8,7 +8,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py .
+COPY main.py metrics.py ./
+
 
 ENV MCP_HOST=0.0.0.0 \
     MCP_PORT=9001
