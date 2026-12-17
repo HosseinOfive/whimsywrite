@@ -18,6 +18,13 @@
   --dur-base: 200ms;
   --dur-page: 300ms;
   --dur-progress: 600ms; /* the progress rule's linear fill (DESIGN.md §8) */
+
+  /* §5's 66ch measure, resolved once to pixels. `ch` is the width of "0" in the
+     element's OWN font, so max-w-[66ch] on a sans wrapper around serif story text
+     silently measures the wrong font (Plex 16px: 9.6px/ch, Literata 20px: 11.63).
+     66 x 11.63 = 768. As px it means the same thing on the grid track, on the
+     wrapper and on the paragraph. Re-derive it if the story font or size changes. */
+  --measure-story: 768px;
 }
 
 /* Genre inks: the ONLY thing a genre changes.

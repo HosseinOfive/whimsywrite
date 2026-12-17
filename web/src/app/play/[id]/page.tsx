@@ -34,7 +34,11 @@ export default async function PlayPage({ params }: { params: Promise<{ id: strin
     // The genre switches --rubric and nothing else (DESIGN.md §4). An unknown
     // genre simply matches no selector, which leaves the default vermilion.
     <div data-genre={game.genre}>
-      <main className="mx-auto max-w-4xl px-6 py-8">
+      {/* Wide enough to hold the §6 layout whole: the 66ch story measure, the
+          gap-12 between, the 220px margin column, and px-6 either side. At
+          max-w-4xl the grid had to squeeze the story to 580px (49.9ch) to fit
+          the margin, which is the opposite of what the margin is for. */}
+      <main className="mx-auto max-w-[calc(var(--measure-story)+316px)] px-6 py-8">
         <AppHeader returnTo={returnTo} />
         <PlayClient initial={game} tier={me.tier} />
       </main>

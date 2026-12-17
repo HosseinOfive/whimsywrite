@@ -239,8 +239,10 @@ export function PlayClient({
       <h1 className="mt-8 font-serif text-title">{game.title}</h1>
       <p className="rubric mt-1">{game.genre}</p>
 
+      {/* Constrained to the story measure: a note that ran the full page width
+          would set its own, wider line length than the text it is about. */}
       {note && (
-        <div className="mt-8">
+        <div className="mt-8 max-w-(--measure-story)">
           <FormNote>{note}</FormNote>
         </div>
       )}
@@ -249,9 +251,11 @@ export function PlayClient({
           and up; below that it moves inline, above the choices. One DOM node does
           both -- the aside sits between transcript and choices, which IS the narrow
           layout, and explicit grid placement lifts it into the margin on wide
-          screens while the choices stay under the story in column one. */}
-      <div className="mt-8 lg:grid lg:grid-cols-[minmax(0,66ch)_220px] lg:gap-12">
-        <div className="max-w-[66ch] lg:col-start-1">
+          screens while the choices stay under the story in column one.
+          The margin column is reserved even while empty (§8): a stage note
+          landing mid-turn must never reflow the text being read. */}
+      <div className="mt-8 lg:grid lg:grid-cols-[minmax(0,var(--measure-story))_220px] lg:gap-12">
+        <div className="max-w-(--measure-story) lg:col-start-1">
           {game.turns.map((turn) => (
             <article key={turn.turn_id} className="mt-8 first:mt-0">
               {turn.user_choice && (
@@ -276,7 +280,7 @@ export function PlayClient({
         </aside>
 
         {!ended && game.choices.length > 0 && (
-          <div className="max-w-[66ch] lg:col-start-1">
+          <div className="max-w-(--measure-story) lg:col-start-1">
             <Choices
               choices={game.choices}
               committed={committed}
@@ -288,7 +292,7 @@ export function PlayClient({
       </div>
 
       {ended && (
-        <section className="mt-12 max-w-[66ch]">
+        <section className="mt-12 max-w-(--measure-story)">
           <EndingRule draw={endedThisSession} />
           {game.ending_type && (
             <p className="rubric mt-8">

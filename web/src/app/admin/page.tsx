@@ -46,7 +46,7 @@ export default async function AdminPage() {
 
       <section className="mt-12 max-w-2xl">
         <h2 className="border-b border-rule pb-2 font-serif text-story">Lore</h2>
-        <p className="mt-2 text-body text-ink-soft">
+        <p className="mt-2 max-w-[66ch] text-body text-ink-soft">
           Passages are embedded and stored per genre. The world-builder retrieves them while a
           turn is written, so what is filed here shows up inside stories.
         </p>
