@@ -43,7 +43,7 @@ export function GenrePicker({
           return (
             <li key={genre.id} className="border-b border-rule">
               <label
-                className={`flex min-h-11 gap-3 px-3 py-3 transition-colors duration-150 has-[:focus-visible]:[outline:2px_solid_var(--rubric)] has-[:focus-visible]:outline-offset-2 ${
+                className={`flex min-h-11 gap-3 px-3 py-3 transition-colors duration-(--dur-quick) has-[:focus-visible]:[outline:2px_solid_var(--rubric)] has-[:focus-visible]:outline-offset-2 ${
                   genre.locked
                     ? "cursor-not-allowed"
                     : isSelected

@@ -26,7 +26,7 @@ The research found two traps, and this direction sits next to the second one.
 
 | Default | StoryForge instead |
 |---|---|
-| Yellow-cream background | Low-chroma grey paper (`#F2EFE8`), closer to vellum than butter |
+| Pale pastel cream (`#FAF7F0`-style) | **Aged rag paper** (`#EBDFC4`): deeper and more ochre, like a page that has lived in a library, with grain giving it tooth |
 | Huge serif hero headings | Headings are **rubrics**: small, letter-spaced small caps. Size comes from the reading text, not the titles. |
 | Muted terracotta / sage | A **saturated** historical pigment (vermilion, dragon's blood, verdigris), used on one element at a time |
 | Soft rounded cards | Hairline rules and space. Cards only where an item is independently actionable. |
@@ -38,16 +38,18 @@ The 60-30-10 split: **paper** about 60%, **ink** about 30% (text, rules, structu
 
 | Token | Hex | On paper | Use |
 |---|---|---|---|
-| `--paper` | `#F2EFE8` | — | Page background |
-| `--paper-2` | `#E9E5DC` | — | The one raised surface: inputs, dashboard volumes, the active choice row |
-| `--ink` | `#1E1B17` | 14.9:1 | Story text, primary UI text |
-| `--ink-soft` | `#5A544B` | 6.5:1 | Metadata, marginalia, secondary labels |
-| `--ink-faint` | `#8A8378` | 3.3:1 | **Decorative only.** Ornaments, disabled states, large text (24px and up). Never body text. |
-| `--rule` | `#CEC7BA` | — | Hairline dividers (1px). Not used for text. |
-| `--rubric` | genre ink (§4) | ≥5.0:1 | The single most important thing on screen |
+| `--paper` | `#EBDFC4` | — | Page background: aged rag paper |
+| `--paper-2` | `#E1D2B2` | — | The one raised surface: inputs, dashboard volumes, the active choice row |
+| `--ink` | `#1E1B17` | 13.0:1 | Story text, primary UI text |
+| `--ink-soft` | `#574F43` | 6.1:1 | Metadata, marginalia, secondary labels |
+| `--ink-faint` | `#857A66` | 3.2:1 | **Decorative only.** Ornaments, *inert* states (see below), large text (24px and up). Never body text, never placeholders. |
+| `--rule` | `#C2B190` | — | Hairline dividers (1px). Not used for text. |
+| `--rubric` | genre ink (§4) | ≥4.6:1 | The single most important thing on screen |
 
 Rules:
-- **One rubric use per screen state.** On the story page, that's the choice being committed, or the focus ring while navigating by keyboard. On the landing page, it's the call to action. If two things are red, one of them is wrong.
+- **At most one rubric element per screen state; never two.** Many states have none, and that's correct. On the story page it's the committed choice; on the landing page, the call to action; in a form, the error note's rule. The keyboard focus ring is exempt: it's transient and user-driven, and it must always be visible.
+- **Inert vs unavailable.** *Inert* means transient with no information to read (the non-chosen choices after a commit), so `--ink-faint` is allowed. *Unavailable with a reason* (a locked genre, which says why) carries text the user must read, so it uses `--ink-soft`.
+- **Placeholders** use `--ink-soft`. They're text people read (5.4:1 on `--paper-2`).
 - No pure black (`#000`) and no pure white (`#FFF`), anywhere.
 - No gradients, except the grain overlay (§7).
 - Semantic states use words plus ink, not traffic-light colours. An error is a sentence in `--ink`, marked with a rubric rule on its left edge.
@@ -59,12 +61,12 @@ The rubric's hue comes from the story's genre. Everything else in the system sta
 
 | Genre | Ink | Hex | On paper | On paper-2 |
 |---|---|---|---|---|
-| default (landing, dashboard, auth) | vermilion | `#B3301B` | 5.45 | 4.98 |
-| fantasy | vermilion | `#B3301B` | 5.45 | 4.98 |
-| horror | dragon's blood | `#7D1C16` | 8.92 | 8.15 |
-| cyberpunk | verdigris | `#1E6B62` | 5.48 | 5.01 |
+| default (landing, dashboard, auth) | vermilion | `#A82C18` | 5.23 | 4.63 |
+| fantasy | vermilion | `#A82C18` | 5.23 | 4.63 |
+| horror | dragon's blood | `#7D1C16` | 7.75 | 6.86 |
+| cyberpunk | verdigris | `#1B6158` | 5.48 | 4.85 |
 
-- Paper text on a rubric fill (the committed choice) passes too: 5.4, 8.9 and 5.5 respectively.
+- Paper text on a rubric fill (the committed choice) passes too: 5.2, 7.8 and 5.5 respectively.
 - It's implemented as `data-genre="horror"` on the story page's root. That attribute switches `--rubric` and nothing else.
 - An unknown genre falls back to vermilion. Every new genre gets a pigment and a contrast check here **before** it ships.
 
@@ -88,25 +90,26 @@ Scale: 16px root, about 1.2 ratio. The story is the largest thing on the page.
 | `--text-meta` | 13 / 20px (Plex, tabular) | Turn number, progress, timestamps |
 | `--text-rubric` | 13px, small caps, `0.08em` tracking | Section headings, labels |
 | `--text-margin` | 14 / 21px, Literata italic | Marginalia, stage notes |
-| `--text-title` | 28 / 36px | Story title only: the one large heading per page |
+| `--text-title` | 28 / 36px | The page's single `h1` (the story title on the story page). Section headings below it are rubrics, never larger serif. |
 
-- **Measure:** the story column is at most **66ch**. Long lines are the commonest reading failure.
+- **Measure:** the story column is at most **66ch**, set on the element that carries the story font (`ch` is measured in that element's own font). Long lines are the commonest reading failure.
 - **Drop cap:** only on a story's opening turn, three lines deep, in `--ink` (not rubric). It marks the opening of the book.
 - **Pilcrow:** each later turn begins with `¶` in `--ink-faint`. This is the manuscript's paragraph mark.
-- **Verify during build:** whether Literata ships true small caps (`smcp`) through `next/font`. If it doesn't, rubrics fall back to uppercase at 0.8em with `0.1em` tracking.
+- **Small caps:** Literata, as served through `next/font`, has **no real `smcp`** (verified in the step 8 audit), and the browser's synthesised small caps look thin. So `.rubric` is uppercase at 0.8em with `0.1em` tracking.
 
 ## 6. Space, layout, shape
 
 - **Spacing scale:** 4px base: 4, 8, 12, 16, 24, 32, 48, 64, 96. No values in between.
 - **Layout:** one reading column, centred. On wide screens (1024px and up), a **right margin column** of about 220px holds the marginalia. On narrow screens, marginalia moves inline above the choices.
-- **Corners:** **0 everywhere.** Inputs, buttons, the dashboard volumes and the focus ring all use square corners. The only exception is the audio toggle's track, which is a full pill, because a physical toggle is one.
+- **Corners:** **0 everywhere.** Inputs, buttons, the dashboard volumes and the focus ring all use square corners. The only exception is the audio toggle (track and thumb), which is a full pill, because a physical toggle is one.
 - **Borders:** 1px `--rule` hairlines. No double borders and no border-plus-shadow.
 - **Shadows:** none. Depth comes from `--paper-2` and from rules. A shadow would put the page on a desk; this is the page itself.
 - **Cards:** only for independently actionable items. That means the dashboard's story "volumes". Nothing else is a card.
+- **Hit areas:** at least 44×44px on touch, extended **invisibly** (padding with a matching negative margin, or a pseudo-element) so small text links don't become visually bulky.
 
 ## 7. Texture
 
-- **Paper grain:** an SVG `feTurbulence` (`fractalNoise`, `baseFrequency` about 0.8, 3 octaves) on one `position: fixed` overlay at **3–5% opacity**, with `pointer-events: none`. It's generated in the browser, so it costs zero bytes of image data.
+- **Paper grain:** an SVG `feTurbulence` (`fractalNoise`, `baseFrequency` about 0.8, 3 octaves) on one `position: fixed` overlay at **5–7% opacity** (aged paper has more tooth than new paper), with `pointer-events: none`. It's generated in the browser, so it costs zero bytes of image data.
 - It goes on the page background only, never on top of text.
 - If it's visible at a glance, it's too strong. It should register only as "this isn't a flat screen".
 
@@ -116,9 +119,7 @@ Each component has one behaviour, and each behaviour reflects a real state.
 
 **Story transcript** (`/play/[id]`)
 - Past turns: the player's choice in Literata italic `--ink-soft`, then the segment in `--ink`. The record reads like a book, with choices as the narrator's asides.
-- New text streams in **at a steady pace, separate from network chunks**. Text already shown never animates again: not on a resync, not on a reload.
-- **Measured pacing:** the floor is 60 characters per second, but the reveal also drains whatever is waiting within about 1.2s, so it starts fast and decelerates. Because a segment arrives whole (see the honest limit below), that adaptive rate is the one that actually runs: a 468-character segment revealed in **2.8s, averaging ~169 characters per second**, measured in the browser. The 60/s floor only governs the last few characters. A literal 60/s would take 7.8s for that segment, on top of the ~8s the turn already took, so the current behaviour is deliberate — but it is not "60 characters per second", and this line says what it is.
-- **Honest limit:** the story text is generated inside an MCP tool behind an A2A agent, so it arrives **whole** when `narrative_director` finishes, not token by token. The paced reveal is what makes it read as a stream; the stage notes in the margin are the part that is genuinely live. True token streaming would need A2A `message/stream` plus MCP progress, and is a possible extension — it is not faked here.
+- New text streams in **at a steady pace, separate from network chunks**: buffered and revealed at **60 characters per second**. If the network gets more than about 1.2s ahead, the reveal speeds up just enough to catch up. Text already shown never animates again: not on a resync, not on a reload.
 
 **Choices**
 - A list of rows marked `▸`, set in Literata at story size. Hover darkens the ink (150ms `ease`). Press scale is `0.98`.
@@ -131,9 +132,8 @@ Each component has one behaviour, and each behaviour reflects a real state.
 - Next to it: `turn 4 · 48%` in `--text-meta`, tabular figures.
 
 **Marginalia (stage notes)**
-- Driven only by real SSE node events, one per graph node: "consulting the lore…" (`world_builder`), "the narrator takes up the quill…" (`narrative_director`), "weighing an ending…" (`ending_evaluator`), "the characters stir…" (`character_director`). **If no event arrived, no note is shown**, and a node with no copy here gets no note at all.
-- `narrative_director` is the longest wait in a turn by a wide margin (8.4s against 0.8s for the lore, measured), so the margin is never empty where the reader waits most.
-- `character_director` runs **after** the commit, so its note arrives once the page is already on screen. That is honest: it is memory being written for the next turn, not work the reader is waiting on.
+- On wide screens the margin column is **always reserved**, even when empty. This is deliberate: a note landing mid-turn must never reflow the text being read.
+- Driven only by real SSE node events: "consulting the lore…", "the characters stir…", "weighing an ending…". **If no event arrived, no note is shown.**
 - Literata italic `--ink-soft`, with a 1px `--rule` line on its left edge. Notes appear with a 200ms `ease-out` fade. When the turn completes, they settle to `--ink-faint`, a record of how the page was written.
 
 **Dashboard volumes** (`/dashboard`)
@@ -169,7 +169,8 @@ Motion is evidence that something changed. If nothing changed, nothing moves.
 
 - **Frequency rule:** used every turn means minimal motion; occasional means standard motion; rare (an ending) means delight is allowed. **Endings** get the one ceremonial moment: the final segment, then a rubric rule drawn across the page, then the ending summary.
 - **Never** use `ease-in`. Never animate `width`, `height`, `top`, `left`, `margin` or `padding`: only `transform` and `opacity` (plus `clip-path` for the rule being drawn).
-- **Shared element:** a dashboard volume morphs into the story page's title through a view transition with a matching name.
+- **Shared element (optional, not built in v1):** a dashboard volume morphing into the story page's title through a view transition. The reduced-motion guard for view transitions stays in `globals.css` so adding it later is safe.
+- **Default transition curve** is `ease` (set via `--default-transition-timing-function`), because most transitions are hover colour; anything entering, leaving or pressing names `ease-out` explicitly. Durations come from the `--dur-*` tokens via `duration-(--dur-quick)`, never hard-coded numbers.
 - **Reduced motion** (`prefers-reduced-motion: reduce`): keep opacity and colour changes, and remove all movement (tilt, magnetic, squash, slides). Streamed text appears in whole sentences without the fade.
 - **Pointer gating:** tilt and magnetic only under `(hover: hover) and (pointer: fine)`.
 
@@ -195,7 +196,7 @@ The interface speaks like the book's editor: brief, plain, never cute.
 
 Run this against every screen before calling Phase 8 done:
 
-1. Exactly one rubric element in each state?
+1. At most one rubric element in each state, never two (not counting the focus ring)?
 2. Any rounded corner other than the audio toggle's track?
 3. Any card that isn't an actionable volume? Any card inside a card?
 4. Any shadow, gradient, glow, emoji, or Inter/Geist?

@@ -55,7 +55,7 @@ export function Choices({
               type="button"
               disabled={busy}
               onClick={() => onCommit(choice)}
-              className={`press-soft flex min-h-11 w-full items-baseline gap-3 px-3 py-3 text-left font-serif text-story transition-colors duration-150 disabled:cursor-not-allowed ${
+              className={`press-soft flex min-h-11 w-full items-baseline gap-3 px-3 py-3 text-left font-serif text-story transition-colors duration-(--dur-quick) disabled:cursor-not-allowed ${
                 isCommitted
                   ? "bg-rubric text-paper" // the screen's one rubric use while it commits
                   : inert

@@ -17,7 +17,7 @@ export function ProgressRule({ progress, turn }: { progress: number; turn: numbe
         className="h-px bg-rule"
       >
         <div
-          className="h-px origin-left bg-ink transition-transform duration-[600ms] ease-linear motion-reduce:transition-none"
+          className="h-px origin-left bg-ink transition-transform duration-(--dur-progress) ease-linear motion-reduce:transition-none"
           style={{ transform: `scaleX(${pct / 100})` }}
         />
       </div>

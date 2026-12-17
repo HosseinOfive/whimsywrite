@@ -17,9 +17,11 @@
   --dur-quick: 150ms;
   --dur-base: 200ms;
   --dur-page: 300ms;
+  --dur-progress: 600ms; /* the progress rule's linear fill (DESIGN.md §8) */
 }
 
-/* Genre inks: the ONLY thing a genre changes. Each verified ≥5:1 on both papers. */
+/* Genre inks: the ONLY thing a genre changes.
+   Each verified ≥4.5:1 (AA) on both papers; see DESIGN.md §4. */
 [data-genre="horror"]    { --rubric: #7D1C16; } /* dragon's blood: 7.8:1 */
 [data-genre="cyberpunk"] { --rubric: #1B6158; } /* verdigris: 5.5:1 */
 
@@ -42,6 +44,13 @@
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+
+  /* Tailwind's own default is cubic-bezier(0.4, 0, 0.2, 1), which opens with an
+     ease-in that DESIGN.md §9 bans. Most transitions here are hover colour, whose
+     token IS `ease`, so that becomes the default; anything entering, leaving or
+     pressing names ease-out itself. `--ease-*: initial` above does not clear this
+     one, because it lives outside the --ease namespace. */
+  --default-transition-timing-function: ease;
 }
 
 /* inline = utilities reference the variable, so [data-genre] can swap it at runtime */
@@ -94,18 +103,26 @@
 }
 
 @layer components {
-  /* Rubric: manuscript-style section label. Small caps, never large. */
+  /* Rubric: manuscript-style section label. Small, letter-spaced, never large.
+     Literata as served by next/font carries no `smcp` table (measured in the step 8
+     audit: font-feature-settings:"smcp" changes nothing), so font-variant-caps was
+     being synthesised by the browser, which renders thin, scaled-down capitals.
+     DESIGN.md §5's fallback is real uppercase instead: 0.8em with 0.1em tracking. */
   .rubric {
     font-family: var(--font-serif);
-    font-size: var(--text-meta);
-    font-variant-caps: all-small-caps;
-    letter-spacing: 0.08em;
+    font-size: 0.8em;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
     color: var(--ink-soft);
   }
-    /* Press: the individual `scale` property, NOT `transform`. Motion components
+
+  /* Press: the individual `scale` property, NOT `transform`. Motion components
      write their x/y/rotate into an inline `transform`; `scale` composes with it
-     instead of being overwritten, so one class works on plain and animated elements. */
-  .press {
+     instead of being overwritten, so one class works on plain and animated elements.
+     Both selectors carry the transition: press-soft used to set only the :active
+     scale, so choices and dashboard volumes snapped instead of easing. */
+  .press,
+  .press-soft {
     transition: scale var(--dur-press) var(--ease-out);
   }
   .press:active { scale: 0.97; }

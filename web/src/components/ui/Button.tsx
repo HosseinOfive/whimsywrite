@@ -23,7 +23,7 @@ export function Button({
       {...rest}
       disabled={disabled || pending}
       aria-busy={pending || undefined}
-      className={`press inline-flex items-center justify-center px-5 py-2.5 font-sans text-body transition-colors duration-150 disabled:cursor-not-allowed ${look} ${className}`}
+      className={`press inline-flex items-center justify-center px-5 py-2.5 font-sans text-body transition-colors duration-(--dur-quick) disabled:cursor-not-allowed ${look} ${className}`}
     >
       {pending ? (pendingLabel ?? children) : children}
     </button>
