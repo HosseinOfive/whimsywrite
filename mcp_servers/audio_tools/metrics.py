@@ -1,0 +1,62 @@
+"""Prometheus metrics for audio_tools. Import-time singletons: defining a metric
+twice in one process raises Duplicated timeseries."""
+from prometheus_client import Counter
+
+TTS_MODEL = "gpt-4o-mini-tts"
+
+TTS_CALLS = Counter(
+    "sf2_tts_calls_total",
+    "OpenAI text-to-speech generations",
+    ["model"],
+)
+
+TTS_CHARS = Counter(
+    "sf2_tts_input_chars_total",
+    "Characters of text sent to text-to-speech",
+    ["model"],
+)
+
+TTS_COST_EST = Counter(
+    "sf2_tts_cost_usd_estimated_total",
+    "Estimated TTS spend (the speech API returns no usage)",
+    ["model"],
+)
+
+# Successful narration outcomes only. Failures are counted gateway-side as
+# dependency errors: if they shared this denominator, the cache-hit-rate panel
+# would RISE during an audio outage.
+AUDIO_REQUESTS = Counter(
+    "sf2_audio_requests_total",
+    "Narration requests by how they were served (successes only)",
+    ["result"],
+)
+
+# Same metric name as the gateway's, so panels aggregate across services.
+REDIS_FAIL_OPEN = Counter(
+    "sf2_redis_fail_open_total",
+    "Times Redis was unavailable and we continued without it",
+    ["operation"],
+)
+
+RESULTS = ("hit", "hit_file", "hit_after_lock", "waited", "generated")
+OPERATIONS = ("audio_lookup", "audio_lock", "audio_index", "audio_release")
+
+# Pre-create every label combination so the series exist at 0. Without this,
+# rate() over a never-yet-incremented series returns nothing and the ratio
+# panels break until the first event of each kind.
+for _r in RESULTS:
+    AUDIO_REQUESTS.labels(_r)
+for _o in OPERATIONS:
+    REDIS_FAIL_OPEN.labels(_o)
+for _c in (TTS_CALLS, TTS_CHARS, TTS_COST_EST):
+    _c.labels(TTS_MODEL)
+
+CHARS_PER_MINUTE = 900       # ~150 spoken words/min x ~6 chars per word
+USD_PER_MINUTE = 0.015       # OpenAI's published estimate for gpt-4o-mini-tts
+
+
+def record_tts(model: str, text: str) -> None:
+    n = len(text)
+    TTS_CALLS.labels(model).inc()
+    TTS_CHARS.labels(model).inc(n)
+    TTS_COST_EST.labels(model).inc(n / CHARS_PER_MINUTE * USD_PER_MINUTE)

@@ -17,6 +17,7 @@ services:
   story-tools:
     build: ./mcp_servers/story_tools
     environment:
+      - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
     ports:
       - "9001:9001"
@@ -35,6 +36,7 @@ services:
     ports:
       - "9002:9002"
     environment:
+      - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - PINECONE_API_KEY=${PINECONE_API_KEY}
       - PINECONE_HOST=${PINECONE_HOST}
@@ -80,6 +82,7 @@ services:
   audio-tools:
     build: ./mcp_servers/audio_tools
     environment:
+      - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
     volumes:

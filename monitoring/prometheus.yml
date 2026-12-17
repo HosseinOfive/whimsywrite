@@ -12,3 +12,6 @@ scrape_configs:
   - job_name: knowledge-tools
     static_configs:
       - targets: ["knowledge-tools:9002"]
+  - job_name: audio-tools
+    static_configs:
+      - targets: ["audio-tools:9004"]

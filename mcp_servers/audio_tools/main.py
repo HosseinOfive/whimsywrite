@@ -16,6 +16,11 @@ import secrets
 
 from redis.exceptions import RedisError
 
+from metrics import AUDIO_REQUESTS, REDIS_FAIL_OPEN, TTS_MODEL, record_tts
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+from starlette.requests import Request
+from starlette.responses import Response
+
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
 logger = logging.getLogger("audio_tools")
 
@@ -70,6 +75,7 @@ async def _index(cache: redis.Redis, key: str, path: Path) -> None:
     try:
         await cache.set(key, str(path), ex=CACHE_TTL_SECONDS)
     except RedisError:
+        REDIS_FAIL_OPEN.labels("audio_index").inc()
         logger.warning("Redis unavailable; could not index %s", path.name)
 
 
@@ -104,14 +110,17 @@ async def generate_narration(
     try:
         cached_path = await cache.get(key)
     except RedisError:
+        REDIS_FAIL_OPEN.labels("audio_lookup").inc()
         logger.warning("Redis unavailable; skipping cache lookup for %s", turn_id)
         cached_path = None
     if cached_path and Path(cached_path).exists():
+        AUDIO_REQUESTS.labels("hit").inc()
         return cached_path
 
     # 2. File exists but the index expired (or Redis is down): don't pay for TTS again.
     if path.exists():
         await _index(cache, key, path)
+        AUDIO_REQUESTS.labels("hit_file").inc()
         return str(path)
 
     # 3. Need to generate. Take the lock so concurrent requests don't all pay.
@@ -121,33 +130,42 @@ async def generate_narration(
         have_lock = bool(await cache.set(lock_key, token, nx=True, ex=LOCK_TTL_SECONDS))
         redis_ok = True
     except RedisError:
+        REDIS_FAIL_OPEN.labels("audio_lock").inc()
         logger.warning("Redis unavailable; generating %s without lock (fail open)", turn_id)
         have_lock, redis_ok = False, False
 
     if redis_ok and not have_lock:
-        return await _wait_for_file(cache, lock_key, path)
+        waited = await _wait_for_file(cache, lock_key, path)
+        AUDIO_REQUESTS.labels("waited").inc()
+        return waited
 
     try:
         # Double-check: the previous holder may have finished between our miss and our lock.
+        result = "hit_after_lock"
         if not path.exists():
+            result = "generated"
             logger.info("TTS generate %s", turn_id)
             speech = await client.audio.speech.create(
-                model="gpt-4o-mini-tts",
+                model=TTS_MODEL,
                 voice="onyx",
                 input=text,
                 instructions=NARRATOR_STYLE.get(genre, "Narrate clearly and expressively."),
             )
+            # Billed the moment the call returned, so record before the write.
+            record_tts(TTS_MODEL, text)
             # Atomic write: readers see no file or the whole file, never a partial mp3.
             tmp = AUDIO_DIR / f"{turn_id}.{token}.tmp"
             tmp.write_bytes(speech.content)
             tmp.replace(path)
         await _index(cache, key, path)
+        AUDIO_REQUESTS.labels(result).inc()
         return str(path)
     finally:
         if have_lock:
             try:
                 await cache.eval(_RELEASE_IF_OWNER, 1, lock_key, token)
             except RedisError:
+                REDIS_FAIL_OPEN.labels("audio_release").inc()
                 logger.warning("Could not release %s; it expires in %ss", lock_key, LOCK_TTL_SECONDS)
 
 @mcp.tool()
@@ -156,6 +174,10 @@ async def get_cached_audio(turn_id: UUID, ctx: Context[AppContext]) -> str | Non
     cache = ctx.request_context.lifespan_context.cache
     cached_path = await cache.get(f"audio:{turn_id}")
     return cached_path if cached_path and Path(cached_path).exists() else None
+
+@mcp.custom_route("/metrics", methods=["GET"])
+async def metrics(request: Request) -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 if __name__ == "__main__":
