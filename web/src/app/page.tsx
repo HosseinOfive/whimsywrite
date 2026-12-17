@@ -1,7 +1,7 @@
 // Temporary design specimen: replaced by the landing page in step 4.
 import { MagneticCTA } from "@/components/motion/MagneticCTA";
 import { TiltCard } from "@/components/motion/TiltCard";
-
+import { Playground } from "./Playground";
 
 const GENRES = [
   { key: "fantasy", ink: "vermilion" },
@@ -45,8 +45,9 @@ export default function Specimen() {
           </section>
         ))}
       </div>
-          <section className="mt-16 border-t border-rule pt-6">
+                <section className="mt-16 border-t border-rule pt-6">
         <p className="rubric">Motion</p>
+
         <div className="mt-6 flex flex-wrap items-start gap-12">
           <MagneticCTA href="/">Begin a story</MagneticCTA>
           <TiltCard className="w-64 bg-paper-2 p-4">
@@ -56,6 +57,8 @@ export default function Specimen() {
           </TiltCard>
           <button className="press border border-ink px-4 py-2 font-sans text-body">Press me</button>
         </div>
+
+        <Playground />
       </section>
     </main>
   );
