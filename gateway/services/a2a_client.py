@@ -18,6 +18,13 @@ class AgentError(Exception):
     """An agent was reachable but did not complete its task."""
 
 
+# What the player is told when an essential agent fails. Lives here, next to the
+# error it describes, because two places report it: main.py's exception handler
+# for ordinary requests, and the streaming turn, whose response has already begun
+# with a 200 and so can only say it in an error event.
+AGENT_ERROR_DETAIL = "The story engine is temporarily unavailable. Please try again."
+
+
 async def _get_card(http: httpx.AsyncClient, base_url: str) -> AgentCard:
     card = _card_cache.get(base_url)
     if card is None:

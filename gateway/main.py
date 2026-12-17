@@ -15,7 +15,7 @@ from gateway.metrics_refresh import refresh_gauges
 from gateway.redis_client import connect_redis, disconnect_redis
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from prometheus_fastapi_instrumentator import Instrumentator
-from gateway.services.a2a_client import AgentError
+from gateway.services.a2a_client import AgentError, AGENT_ERROR_DETAIL
 from gateway.routers import genres
 
 logging.basicConfig(
@@ -51,7 +51,7 @@ async def agent_error_handler(request: Request, exc: AgentError) -> JSONResponse
     # ...and a clean, non-revealing message goes to the client.
     return JSONResponse(
         status_code=502,
-        content={"detail": "The story engine is temporarily unavailable. Please try again."},
+        content={"detail": AGENT_ERROR_DETAIL},
     )
 
 

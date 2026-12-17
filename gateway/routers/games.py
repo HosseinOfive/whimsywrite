@@ -2,10 +2,13 @@
 """
 Game routes. Phase 2: create a game, then play turns through it.
 """
+import asyncio
 import json
+from typing import AsyncGenerator, Literal
+
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
-from typing import Literal 
+from sse_starlette.sse import EventSourceResponse
 from gateway.database import get_pool
 from gateway.middleware.auth import get_current_user, CurrentUser
 from gateway.orchestrator.state import StoryState
@@ -14,7 +17,9 @@ from gateway.models.game import GameSummary
 import logging
 from gateway.orchestrator.graph import story_graph
 from uuid import UUID
+from gateway.services.a2a_client import AGENT_ERROR_DETAIL
 from gateway.services.locks import LockBusy, redis_lock
+from gateway.services.sse import SSE_HEADERS
 from gateway.metrics import LOCK_TURN, TURN_OUTCOMES, TURNS_SUBMITTED
 from gateway.middleware.rbac import tier_allows
 from gateway.models.game import GameCreate, TurnSubmit, GameSummary, GameDetail, GameCreated, TurnResult
@@ -207,21 +212,22 @@ def _conflict(message: str, turn_count: int, result: str) -> HTTPException:
     return HTTPException(status_code=409, detail={"error": message, "turn_count": turn_count})
 
 
-@router.post("/{game_id}/turn", response_model=TurnResult)
-async def submit_turn(
+async def _prepare_turn(
     game_id: UUID,
     payload: TurnSubmit,
-    current_user: CurrentUser = Depends(get_current_user),
-):
-    """
-    The core loop, with optimistic concurrency on turn_number:
-      turn_number == turn_count + 1 -> new turn (run the pipeline)
-      turn_number == turn_count     -> retry: replay the committed turn if the choice matches
-      anything else                 -> 409 (stale client)
-    Postgres UNIQUE (game_id, turn_number) is the backstop for races between check and commit.
-    """
-    TURNS_SUBMITTED.inc()
+    current_user: CurrentUser,
+) -> tuple[dict | None, StoryState | None, int]:
+    """Every check a turn must pass before any money is spent, shared by the JSON
+    and streaming endpoints so the two can never disagree about what is legal.
 
+    Returns (replay_response, state, turn_count) with exactly one of the first two
+    set: a replay is already committed and needs no graph run, otherwise `state` is
+    ready to hand to it. Raises the same HTTPException either caller would have
+    raised itself -- 404, 409 or 400 -- and counts the same outcome.
+
+    The database connection is released before returning: it must never be held
+    across the pipeline, which takes tens of seconds.
+    """
     pool = get_pool()
 
     async with pool.acquire() as conn:
@@ -260,16 +266,16 @@ async def submit_turn(
             if last and (last["user_choice"] or "") == payload.choice:
                 logger.info("turn replay game=%s turn=%s", game_id, turn_count)
                 TURN_OUTCOMES.labels("replayed").inc()
-                should_end = game["status"] == "ended"
-                return _turn_response(
+                replay = _turn_response(
                     turn_id=str(last["id"]),
                     story_segment=last["story_segment"],
                     choices=json.loads(last["choices"]),
                     progress=game["progress"],
-                    should_end=should_end,
+                    should_end=game["status"] == "ended",
                     ending_type=game["ending_type"],
                     ending_summary=game["ending_summary"],
                 )
+                return replay, None, turn_count
             raise _conflict(
                 f"Turn {turn_count} was already played with a different choice.",
                 turn_count, "conflict",
@@ -289,7 +295,8 @@ async def submit_turn(
             "user_choice": payload.choice,
             "genre": game["genre_name"],
             "user_tier": current_user.tier,
-            "game_id": str(game_id),            "world_facts": json.loads(agent_state["world_facts"]),
+            "game_id": str(game_id),
+            "world_facts": json.loads(agent_state["world_facts"]),
             "characters": json.loads(agent_state["characters"]),
             "turn_count": turn_count,
             "progress": game["progress"],
@@ -302,15 +309,43 @@ async def submit_turn(
             "turn_number": payload.turn_number,
             "turn_id": None,
             "ending_type": None,
-
         }
     # Connection released here -- never hold it during the slow pipeline.
 
-    # Built only after the ownership check above, so callers can't create
-    # lock keys for games that aren't theirs.
-    lock_key = f"lock:turn:{game_id}:{payload.turn_number}"
+    return None, state, turn_count
+
+
+def _lock_key(game_id: UUID, turn_number: int) -> str:
+    """Built only after _prepare_turn's ownership check, so a caller cannot create
+    lock keys for games that aren't theirs."""
+    return f"lock:turn:{game_id}:{turn_number}"
+
+
+@router.post("/{game_id}/turn", response_model=TurnResult)
+async def submit_turn(
+    game_id: UUID,
+    payload: TurnSubmit,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """
+    The core loop, with optimistic concurrency on turn_number:
+      turn_number == turn_count + 1 -> new turn (run the pipeline)
+      turn_number == turn_count     -> retry: replay the committed turn if the choice matches
+      anything else                 -> 409 (stale client)
+    Postgres UNIQUE (game_id, turn_number) is the backstop for races between check and commit.
+
+    The streaming endpoint below does the same thing through the same checks; this
+    one stays because it is the documented contract, and what curl and tests use.
+    """
+    TURNS_SUBMITTED.inc()
+
+    replay, state, turn_count = await _prepare_turn(game_id, payload, current_user)
+    if replay is not None:
+        return replay
+    assert state is not None  # _prepare_turn returns exactly one of the two
+
     try:
-        async with redis_lock(lock_key, TURN_LOCK_TTL_SECONDS, LOCK_TURN):
+        async with redis_lock(_lock_key(game_id, payload.turn_number), TURN_LOCK_TTL_SECONDS, LOCK_TURN):
             final = await story_graph.ainvoke(state)
     except LockBusy:
         # Duplicate submit while the first is still generating: fail fast, pay nothing.
@@ -343,3 +378,135 @@ async def submit_turn(
         ending_type=final["ending_type"],
         ending_summary=final["ending_summary"],
     )
+
+
+# ---------- Streaming turn ----------
+
+# A turn that has started is a turn that has been paid for, so it finishes even if
+# the reader closes the tab. The graph therefore runs in a task of its own, and
+# asyncio only holds a weak reference to a bare create_task(): without this set the
+# garbage collector may cancel a half-finished turn.
+_RUNNING_TURNS: set[asyncio.Task] = set()
+
+# Internal queue markers, never sent to the client.
+_STARTED = "__started__"
+_BUSY = "__busy__"
+_FINISHED = "__finished__"
+
+
+async def _run_turn(state: StoryState, lock_key: str, turn_number: int,
+                    queue: "asyncio.Queue[tuple[str, dict | None]]") -> None:
+    """Run the pipeline, pushing events onto `queue`. Owns the lock for the whole
+    run, which is why it cannot live in the request handler: that returns as soon
+    as streaming begins, and the lock has to outlive it.
+
+    Outcome counting stays exactly where it was for the JSON path, except lock_busy:
+    the handler raises that one through _conflict(), so counting it here too would
+    double it.
+    """
+    sent_segment = False
+    try:
+        async with redis_lock(lock_key, TURN_LOCK_TTL_SECONDS, LOCK_TURN):
+            await queue.put((_STARTED, None))
+            # custom -> the stage events instrumented_node writes; values -> a state
+            # snapshot after each node.
+            async for mode, payload in story_graph.astream(state, stream_mode=["custom", "values"]):
+                if mode == "custom":
+                    await queue.put(("stage", payload))
+                    continue
+                # The page goes out the moment commit has written it, identified by
+                # turn_id appearing in the state -- NOT at the end of the graph.
+                # character_director runs after commit and took 1.6s in testing;
+                # holding finished, already-committed text behind memory work the
+                # reader is not waiting on would delay the page for no reason. Its
+                # "the characters stir" note simply arrives after the text.
+                if not sent_segment and payload.get("turn_id"):
+                    sent_segment = True
+                    TURN_OUTCOMES.labels("completed").inc()
+                    await queue.put(("segment", _turn_response(
+                        turn_id=payload["turn_id"],
+                        story_segment=payload["story_segment"],
+                        choices=payload["choices"],
+                        progress=payload["progress"],
+                        should_end=payload["should_end"],
+                        ending_type=payload["ending_type"],
+                        ending_summary=payload["ending_summary"],
+                    )))
+            if not sent_segment:  # the graph cannot finish without committing
+                raise RuntimeError("graph produced no committed turn")
+    except LockBusy:
+        await queue.put((_BUSY, None))
+    except asyncpg.UniqueViolationError:
+        logger.info("turn conflict (lost race) game=%s turn=%s", state["game_id"], turn_number)
+        TURN_OUTCOMES.labels("conflict").inc()
+        await queue.put(("error", {
+            "status": 409,
+            "detail": {"error": "This turn was just played by another request.",
+                       "turn_count": turn_number},
+        }))
+    except Exception:
+        # The response already began with a 200, so main.py's AgentError handler
+        # can no longer change the status: the same sentence goes out as an event.
+        logger.exception("streamed turn failed game=%s turn=%s", state["game_id"], turn_number)
+        # Guarded, so one submission still yields exactly one outcome: by this point
+        # the turn may already have been counted as completed and committed, with
+        # only best-effort work left to fail.
+        if not sent_segment:
+            TURN_OUTCOMES.labels("failed").inc()
+            await queue.put(("error", {"status": 502, "detail": AGENT_ERROR_DETAIL}))
+    finally:
+        await queue.put((_FINISHED, None))
+
+
+@router.post("/{game_id}/turn/stream")
+async def stream_turn(
+    game_id: UUID,
+    payload: TurnSubmit,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """The same turn as above, reported while it happens.
+
+    POST, not GET, and deliberately not an EventSource endpoint: with SameSite=Lax
+    a cross-site link could trigger a cookie-authenticated GET, and that GET would
+    spend money. The client reads this with fetch and parses the frames itself.
+    """
+    TURNS_SUBMITTED.inc()
+
+    replay, state, turn_count = await _prepare_turn(game_id, payload, current_user)
+
+    if replay is not None:
+        # Already committed, so there is nothing to narrate: one segment, then done.
+        async def replayed() -> AsyncGenerator[dict, None]:
+            yield {"event": "segment", "data": json.dumps(replay)}
+            yield {"event": "done", "data": "{}"}
+
+        return EventSourceResponse(replayed(), headers=SSE_HEADERS)
+
+    assert state is not None
+    queue: asyncio.Queue[tuple[str, dict | None]] = asyncio.Queue()
+    task = asyncio.create_task(
+        _run_turn(state, _lock_key(game_id, payload.turn_number), payload.turn_number, queue)
+    )
+    _RUNNING_TURNS.add(task)
+    task.add_done_callback(_RUNNING_TURNS.discard)
+
+    # Wait for the task to say whether it got the lock. Doing this before any byte
+    # of the response is written is what lets a duplicate submit get a real 409
+    # status, identical to the JSON endpoint's, instead of a 200 carrying an error.
+    first, _ = await queue.get()
+    if first == _BUSY:
+        logger.info("turn lock busy (duplicate in flight) game=%s turn=%s", game_id, payload.turn_number)
+        raise _conflict(
+            "This turn is already being generated. Retry in a moment.",
+            turn_count, "lock_busy",
+        )
+
+    async def events() -> AsyncGenerator[dict, None]:
+        while True:
+            kind, data = await queue.get()
+            if kind == _FINISHED:
+                break
+            yield {"event": kind, "data": json.dumps(data)}
+        yield {"event": "done", "data": "{}"}
+
+    return EventSourceResponse(events(), headers=SSE_HEADERS)
