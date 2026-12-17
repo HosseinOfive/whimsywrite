@@ -31,7 +31,6 @@ async def narrative_director(state: StoryState) -> dict:
     return await generate_story_turn(state)      # story_segment, choices, progress_delta
 
 @timed_node("ending_evaluator")
-
 async def ending_evaluator(state: StoryState) -> dict:
     """Essential: turn limits are an acess rule; they mist not lapse when a service os dpwn"""
     story = {"story_segment": state["story_segment"],"progress_delta": state["progress_delta"]}
@@ -43,9 +42,6 @@ async def ending_evaluator(state: StoryState) -> dict:
         "ending_type": ending.ending_type,
         "ending_summary": ending.ending_summary
     }
-
-
-@timed_node("character_director")
 
 
 async def commit(state: StoryState) -> dict:
@@ -91,6 +87,7 @@ class MemoryResult(BaseModel):
     characters: list[dict[str, Any]]
 
 
+@timed_node("character_director")
 async def character_director(state: StoryState) -> dict:
     """Best-effort, AFTER commit: a forgetful story beats a corrupt one."""
     try:
