@@ -1,26 +1,133 @@
 @import "tailwindcss";
 
+/* ── Runtime values ─────────────────────────────────────────────
+   Hex values live here, not in @theme, because some change at
+   runtime: --rubric per genre now, the whole set for a dark
+   "candlelight" variant later. Utilities read them via @theme inline. */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --paper: #EBDFC4;      /* aged rag paper */
+  --paper-2: #E1D2B2;
+  --ink: #1E1B17;        /* 13.0:1 */
+  --ink-soft: #574F43;   /* 6.1:1 */
+  --ink-faint: #857A66;  /* 3.2:1, decorative/large only */
+  --rule: #C2B190;
+  --rubric: #A82C18; 
+
+  --dur-press: 160ms;
+  --dur-quick: 150ms;
+  --dur-base: 200ms;
+  --dur-page: 300ms;
 }
 
+/* Genre inks: the ONLY thing a genre changes. Each verified ≥5:1 on both papers. */
+[data-genre="horror"]    { --rubric: #7D1C16; } /* dragon's blood: 7.8:1 */
+[data-genre="cyberpunk"] { --rubric: #1B6158; } /* verdigris: 5.5:1 */
+
+/* ── Theme: delete Tailwind's defaults, then define ours ──────── */
+@theme {
+  --color-*: initial;   /* no indigo-600, no slate-50 */
+  --font-*: initial;    /* no default sans/mono stack */
+  --text-*: initial;    /* no text-sm..text-9xl; our scale only */
+  --radius-*: initial;  /* no rounded-2xl: square by construction */
+  --shadow-*: initial;  /* no shadows */
+  --ease-*: initial;    /* no ease-in: it doesn't exist anymore */
+
+  --text-title: 1.75rem;   --text-title--line-height: 2.25rem;
+  --text-story: 1.25rem;   --text-story--line-height: 2rem;
+  --text-body: 1rem;       --text-body--line-height: 1.5rem;
+  --text-margin: 0.875rem; --text-margin--line-height: 1.3125rem;
+  --text-meta: 0.8125rem;  --text-meta--line-height: 1.25rem;
+
+  --radius-pill: 9999px;   /* the audio toggle's track, and nothing else */
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+/* inline = utilities reference the variable, so [data-genre] can swap it at runtime */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-paper: var(--paper);
+  --color-paper-2: var(--paper-2);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-ink-faint: var(--ink-faint);
+  --color-rule: var(--rule);
+  --color-rubric: var(--rubric);
+
+  --font-serif: var(--font-literata), Georgia, serif;
+  --font-sans: var(--font-plex), system-ui, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  html {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Paper grain: browser-generated fractal noise, zero image bytes.
+     z-index -1 under the root = above the paper colour, below all content. */
+  html::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E");
+  }
+
+  ::selection { background: var(--ink); color: var(--paper); } /* not rubric: one rubric per state */
+
+  :focus-visible {
+    outline: 2px solid var(--rubric);
+    outline-offset: 2px;
+  }
+
+  /* Reduced motion: page transitions become instant. Components handle their own
+     transforms (motion-safe: variants, Motion's useReducedMotion). Fades stay. */
+  @media (prefers-reduced-motion: reduce) {
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) { animation: none !important; }
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@layer components {
+  /* Rubric: manuscript-style section label. Small caps, never large. */
+  .rubric {
+    font-family: var(--font-serif);
+    font-size: var(--text-meta);
+    font-variant-caps: all-small-caps;
+    letter-spacing: 0.08em;
+    color: var(--ink-soft);
+  }
+
+  /* Drop cap: story opening only, three lines, in ink (not rubric). */
+  .dropcap::first-letter {
+    float: left;
+    font-size: 5.4rem;
+    line-height: 0.82;
+    padding: 0.3rem 0.5rem 0 0;
+  }
+  @supports (initial-letter: 3) {
+    .dropcap::first-letter {
+      float: none;
+      font-size: inherit;
+      line-height: inherit;
+      padding: 0 0.5rem 0 0;
+      initial-letter: 3;
+    }
+  }
+
+  /* Marginalia: live engine notes, written in the margin. */
+  .marginalia {
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-size: var(--text-margin);
+    line-height: var(--text-margin--line-height);
+    color: var(--ink-soft);
+    border-left: 1px solid var(--rule);
+    padding-left: 0.75rem;
+  }
 }
