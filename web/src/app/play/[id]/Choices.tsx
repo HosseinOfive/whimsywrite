@@ -58,7 +58,11 @@ export function Choices({
               className={`press-soft flex min-h-11 w-full items-baseline gap-3 px-3 py-3 text-left font-serif text-story transition-colors duration-(--dur-quick) disabled:cursor-not-allowed ${
                 isCommitted
                   ? "bg-rubric text-paper" // the screen's one rubric use while it commits
-                  : inert
+                  : // Inert in §3's sense: the turn is decided, so these rows hold
+                    // nothing left to read. That is the state ink-faint is for --
+                    // unlike a locked genre, which keeps ink-soft because it still
+                    // carries a sentence explaining itself.
+                    inert
                     ? "text-ink-faint"
                     : "text-ink-soft hover:text-ink"
               }`}

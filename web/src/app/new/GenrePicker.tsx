@@ -21,9 +21,11 @@ function lockReason(genre: Genre): string {
  * committed and paid for; a genre can be changed until submit, so it has not
  * earned the red. That also leaves the page's one rubric use for an error note.
  *
- * A locked row keeps its name in ink-soft rather than ink-faint: at 20px that
- * would be body text in a 3.2:1 colour, which §3 reserves for 24px and up. It
- * reads as unavailable from the missing marker and the sentence saying why.
+ * A locked row keeps its name in ink-soft, not ink-faint. §3 draws the line
+ * between *inert* (transient, nothing left to read -- the non-chosen choices
+ * after a commit) and *unavailable with a reason*: this row carries a sentence
+ * saying why it is locked, and text the reader must read is never ink-faint.
+ * It reads as unavailable from the missing marker and that sentence.
  */
 export function GenrePicker({
   genres,

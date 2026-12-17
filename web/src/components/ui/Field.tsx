@@ -35,7 +35,7 @@ export function Field({ label, error, type = "text", ...input }: Props) {
         type={isPassword && reveal ? "text" : type}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? errorId : undefined}
-        className={`mt-1 w-full border bg-paper-2 px-3 py-2.5 font-sans text-body text-ink placeholder:text-ink-faint ${
+        className={`mt-1 w-full border bg-paper-2 px-3 py-2.5 font-sans text-body text-ink placeholder:text-ink-soft ${
           error ? "border-ink" : "border-rule"
         }`}
         {...input}
