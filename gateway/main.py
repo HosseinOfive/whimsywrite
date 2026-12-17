@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from gateway.metrics_refresh import refresh_gauges
 from gateway.redis_client import connect_redis, disconnect_redis
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+from prometheus_fastapi_instrumentator import Instrumentator
 from gateway.services.a2a_client import AgentError
 
 logging.basicConfig(
@@ -68,8 +69,23 @@ async def db_test():
 
 @app.get("/metrics", include_in_schema=False)
 def metrics() -> Response:
+    # A route, not a make_asgi_app() mount: a mount answers /metrics with a 307
+    # redirect to /metrics/, which Prometheus does not follow.
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 app.include_router(games.router, prefix="/games", tags=["games"])
 app.include_router(narration.router, prefix="/narrate", tags=["narration"])
+
+# instrument() only, never expose(): the instrumentator registers into the same
+# default prometheus_client REGISTRY that our /metrics route already reads, so
+# the HTTP series show up there for free. Calling expose() would register a
+# SECOND route on /metrics -- FastAPI allows duplicate paths and silently serves
+# whichever was registered first, which is a miserable thing to debug.
+#
+# /metrics is excluded so scrapes do not inflate the request counts they report.
+# Unmatched paths collapse to handler="none" (should_group_untemplated, default),
+# so URL probing cannot mint one series per bogus path. Status codes group to
+# 2xx/4xx/5xx; the interesting exact codes already have richer counters of their
+# own (sf2_turn_outcomes_total splits the 409s by cause).
+Instrumentator(excluded_handlers=["/metrics"]).instrument(app, metric_namespace="sf2")
