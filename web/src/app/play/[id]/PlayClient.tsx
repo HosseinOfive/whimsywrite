@@ -308,7 +308,7 @@ export function PlayClient({
           )}
           <Link
             href="/dashboard"
-            className="press mt-8 inline-block border border-ink px-4 py-2 font-sans text-body text-ink hover:bg-paper-2"
+            className="press mt-8 inline-block border border-ink px-6 py-3 font-sans text-body text-ink hover:bg-paper-2"
           >
             Back to your stories
           </Link>

@@ -20,7 +20,7 @@ export async function AppHeader({ returnTo = "/dashboard" }: { returnTo?: string
       <Link href="/dashboard" className="rubric hover:text-ink">
         StoryForge
       </Link>
-      <div className="flex items-baseline gap-5">
+      <div className="flex items-baseline gap-6">
         {tierAllows(me.tier, "admin") && (
           <Link href="/admin" className="rubric hover:text-ink">
             workshop

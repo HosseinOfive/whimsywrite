@@ -45,7 +45,7 @@ export function LoginForm({ next }: { next: string }) {
   }
 
   return (
-    <form onSubmit={onSubmit} noValidate className="mt-8 space-y-5">
+    <form onSubmit={onSubmit} noValidate className="mt-8 space-y-6">
       {note && <FormNote>{note}</FormNote>}
       <Field label="Email" name="email" type="email" autoComplete="email" autoFocus error={fields.email} />
       <Field label="Password" name="password" type="password" autoComplete="current-password" error={fields.password} />

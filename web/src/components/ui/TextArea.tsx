@@ -19,7 +19,7 @@ export function TextArea({ label, error, rows = 8, ...textarea }: Props) {
         rows={rows}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? errorId : undefined}
-        className={`mt-1 w-full border bg-paper-2 px-3 py-2.5 font-sans text-body text-ink placeholder:text-ink-soft ${
+        className={`mt-1 w-full border bg-paper-2 px-3 py-3 font-sans text-body text-ink placeholder:text-ink-soft ${
           error ? "border-ink" : "border-rule"
         }`}
         {...textarea}

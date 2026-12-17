@@ -56,7 +56,7 @@ export function Narration({ turnId }: { turnId: string }) {
           <button
             type="button"
             onClick={playPause}
-            className="press border border-ink px-4 py-2 font-sans text-body text-ink hover:bg-paper-2"
+            className="press border border-ink px-6 py-3 font-sans text-body text-ink hover:bg-paper-2"
           >
             {playing ? "Pause" : "Read this page aloud"}
           </button>

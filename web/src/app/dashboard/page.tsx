@@ -23,7 +23,7 @@ export default async function DashboardPage() {
         <h1 className="font-serif text-title">Your stories</h1>
         <Link
           href="/new"
-          className="press shrink-0 border border-ink px-4 py-2 font-sans text-body text-ink hover:bg-paper-2"
+          className="press shrink-0 border border-ink px-6 py-3 font-sans text-body text-ink hover:bg-paper-2"
         >
           Begin a story
         </Link>
