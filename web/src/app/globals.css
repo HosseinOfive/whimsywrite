@@ -131,6 +131,15 @@
     }
   }
 
+  /* Pilcrow: the manuscript's paragraph mark, opening every turn after the first.
+     Generated content, so it is never part of the text a screen reader reads, and
+     ink-faint is exactly the decorative use §3 allows. */
+  .pilcrow::before {
+    content: "¶";
+    color: var(--ink-faint);
+    margin-right: 0.5rem;
+  }
+
   /* Marginalia: live engine notes, written in the margin. */
   .marginalia {
     font-family: var(--font-serif);

@@ -1,0 +1,41 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { AppHeader } from "@/components/AppHeader";
+import { ApiError } from "@/lib/api/errors";
+import { serverApi } from "@/lib/api/server";
+import type { CurrentUserPublic, GameDetail } from "@/lib/api/types";
+import { PlayClient } from "./PlayClient";
+
+export const metadata: Metadata = { title: "Reading" };
+
+export default async function PlayPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const returnTo = `/play/${id}`;
+
+  let game: GameDetail;
+  try {
+    game = await serverApi<GameDetail>(`/games/${id}`, returnTo);
+  } catch (err) {
+    // The gateway answers 404 both for "no such game" and "not yours", so this
+    // page cannot tell them apart either -- which is the point. Anything else,
+    // including the redirect serverApi throws on a 401, is rethrown untouched.
+    if (err instanceof ApiError && err.status === 404) notFound();
+    throw err;
+  }
+
+  // Two round trips, not one: /auth/me reads the JWT's claims and touches no
+  // table, and the alternative is putting the tier into the game payload, where
+  // it does not belong.
+  const me = await serverApi<CurrentUserPublic>("/auth/me", returnTo);
+
+  return (
+    // The genre switches --rubric and nothing else (DESIGN.md §4). An unknown
+    // genre simply matches no selector, which leaves the default vermilion.
+    <div data-genre={game.genre}>
+      <main className="mx-auto max-w-4xl px-6 py-8">
+        <AppHeader />
+        <PlayClient initial={game} tier={me.tier} />
+      </main>
+    </div>
+  );
+}
