@@ -17,6 +17,7 @@ from uuid import UUID
 from gateway.services.locks import LockBusy, redis_lock
 from gateway.metrics import LOCK_TURN, TURN_OUTCOMES, TURNS_SUBMITTED
 from gateway.middleware.rbac import tier_allows
+from gateway.models.game import GameCreate, TurnSubmit, GameSummary, GameDetail
 # Must exceed the worst-case pipeline time. If a turn ever runs longer, the lock
 # expires and a duplicate may start, and the UNIQUE constraint still protects the data.
 TURN_LOCK_TTL_SECONDS = 120
@@ -117,6 +118,68 @@ async def list_games(
         rows = await conn.fetch(query, current_user.id, status)
 
     return [{**dict(row), "id": str(row["id"])} for row in rows]
+@router.get("/{game_id}", response_model=GameDetail)
+async def get_game(
+    game_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """
+    Full snapshot for rebuilding the story page: every turn so far, the current
+    choices, and turn_count for the next submit. All reads run in one
+    REPEATABLE READ transaction so they see the same moment: a turn committing
+    mid-read can't give us progress from after it with turns from before it.
+    """
+    async with get_pool().acquire() as conn:
+        async with conn.transaction(isolation="repeatable_read", readonly=True):
+            game = await conn.fetchrow(
+                """
+                SELECT g.id, g.title, ge.name AS genre, g.progress, g.status,
+                       g.ending_type, g.ending_summary, g.created_at, a.turn_count
+                FROM games g
+                JOIN genres ge ON ge.id = g.genre_id
+                JOIN agent_states a ON a.game_id = g.id
+                WHERE g.id = $1 AND g.user_id = $2
+                """,
+                game_id, current_user.id,
+            )
+            if not game:
+                # Same 404 for "doesn't exist" and "not yours" -- no enumeration.
+                raise HTTPException(status_code=404, detail="Game not found.")
+
+            turns = await conn.fetch(
+                """
+                SELECT id, turn_number, user_choice, story_segment, choices
+                FROM turns WHERE game_id = $1
+                ORDER BY turn_number
+                """,
+                game_id,
+            )
+
+    ended = game["status"] == "ended"
+    # JSONB comes back from asyncpg as a string.
+    choices = json.loads(turns[-1]["choices"]) if turns and not ended else []
+
+    return {
+        "id": str(game["id"]),
+        "title": game["title"],
+        "genre": game["genre"],
+        "status": game["status"],
+        "progress": game["progress"],
+        "turn_count": game["turn_count"],
+        "turns": [
+            {
+                "turn_id": str(t["id"]),
+                "turn_number": t["turn_number"],
+                "user_choice": t["user_choice"],
+                "story_segment": t["story_segment"],
+            }
+            for t in turns
+        ],
+        "choices": choices,
+        "ending_type": game["ending_type"],
+        "ending_summary": game["ending_summary"],
+        "created_at": game["created_at"],
+    }
 def _turn_response(*, turn_id, story_segment, choices, progress,
                    should_end, ending_type, ending_summary) -> dict:
     """One response shape for live turns and replays, so a client can't tell them apart."""
