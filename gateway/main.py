@@ -16,7 +16,7 @@ from gateway.redis_client import connect_redis, disconnect_redis
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from prometheus_fastapi_instrumentator import Instrumentator
 from gateway.services.a2a_client import AgentError
-
+from gateway.routers import debug
 from gateway.routers import genres
 
 logging.basicConfig(
@@ -44,7 +44,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="StoryForge 2.0 API", version="2.0.0", lifespan=lifespan)
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
 app.include_router(genres.router, prefix="/genres", tags=["genres"])
-
+app.include_router(debug.router, prefix="/debug", tags=["debug"])
 
 @app.exception_handler(AgentError)
 async def agent_error_handler(request: Request, exc: AgentError) -> JSONResponse:
