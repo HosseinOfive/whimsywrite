@@ -57,11 +57,21 @@ services:
       - WORLD_BUILDER_URL=http://world-builder:8001
       - CHARACTER_DIRECTOR_URL=http://character-director:8002
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      # The gateway reaches knowledge-tools directly only for the admin lore
+      # upload; lore SEARCH goes through the world-builder agent. Without this the
+      # config default points at 127.0.0.1 inside this container, which is itself.
+      - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
+      - GRAFANA_URL=http://grafana:3000
     volumes:
       - audio_data:/audio:ro
     depends_on:
       db:
         condition: service_healthy
+      knowledge-tools:
+        condition: service_started
+      # Deliberately NOT depends_on grafana: prometheus scrapes this service, and
+      # grafana depends on prometheus, so waiting for grafana here is a startup
+      # cycle. The proxy dials it per request and answers 502 if it is not up.
       audio-tools:
         condition: service_started
       narrative-director:
@@ -167,6 +177,24 @@ services:
       # it behind auth.
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD}
       - GF_USERS_ALLOW_SIGN_UP=false
+      # Served only through the gateway's admin-gated proxy, never directly.
+      # Each of these was checked against 13.4.0's own conf/defaults.ini.
+      #
+      # root_url is the URL the BROWSER uses, which is Next's /api rewrite, not
+      # this container's address. serve_from_sub_path makes Grafana handle that
+      # prefix itself, so the proxy forwards the path rather than rewriting
+      # every asset URL in the HTML it returns.
+      - GF_SERVER_ROOT_URL=http://localhost:3001/api/admin/grafana/
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
+      # defaults.ini: "set to true if you want to allow browsers to render
+      # Grafana in a <frame>, <iframe>, <embed> or <object>. default is false."
+      - GF_SECURITY_ALLOW_EMBEDDING=true
+      # Anonymous Viewer. This is only safe because the sole route to this
+      # container is a proxy behind require_tier("admin") -- Phase 9 removes the
+      # published port below, which is what makes that literally true.
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+      - GF_AUTH_ANONYMOUS_ORG_NAME=Main Org.
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro

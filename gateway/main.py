@@ -17,6 +17,7 @@ from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from prometheus_fastapi_instrumentator import Instrumentator
 from gateway.services.a2a_client import AgentError, AGENT_ERROR_DETAIL
 from gateway.routers import genres
+from gateway.routers import admin
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,12 +38,14 @@ async def lifespan(app: FastAPI):
     refresher.cancel()
     with suppress(asyncio.CancelledError):
         await refresher
+    await admin.close_grafana_client()  # the proxy's pooled sockets
     await disconnect_redis() # shutdown in reverse order of startup
     await disconnect_db()
 
 app = FastAPI(title="StoryForge 2.0 API", version="2.0.0", lifespan=lifespan)
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
 app.include_router(genres.router, prefix="/genres", tags=["genres"])
+app.include_router(admin.router, prefix="/admin", tags=["admin"])
 
 @app.exception_handler(AgentError)
 async def agent_error_handler(request: Request, exc: AgentError) -> JSONResponse:

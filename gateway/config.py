@@ -22,6 +22,13 @@ class Settings:
     # Not published to the host, so this default only matters for host-side runs,
     # where it fails -> the turn lock fails open (by design).
     REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+
+    # Grafana is never exposed to the browser directly: it is reached only through
+    # the admin-gated proxy in routers/admin.py. GRAFANA_SUBPATH must equal the
+    # path in the container's GF_SERVER_ROOT_URL, because Grafana runs with
+    # serve_from_sub_path=true and therefore expects that prefix on every request.
+    GRAFANA_URL = os.getenv("GRAFANA_URL", "http://grafana:3000")
+    GRAFANA_SUBPATH = "/api/admin/grafana"
     COOKIE_SECURE: bool = False  # True in production: cookie is only sent over HTTPS
     @property
     def database_url(self):
