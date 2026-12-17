@@ -41,7 +41,7 @@ export function SignOutButton() {
         onClick={signOut}
         disabled={pending}
         aria-busy={pending || undefined}
-        className="press rubric hover:text-ink disabled:cursor-not-allowed"
+        className="tap press rubric hover:text-ink disabled:cursor-not-allowed"
       >
         {pending ? "signing out…" : "sign out"}
       </button>

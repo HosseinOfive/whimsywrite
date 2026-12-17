@@ -24,7 +24,7 @@ export function Field({ label, error, type = "text", ...input }: Props) {
             onClick={() => setReveal((r) => !r)}
             aria-controls={id}
             aria-pressed={reveal}
-            className="rubric hover:text-ink"
+            className="tap rubric hover:text-ink"
           >
             {reveal ? "hide" : "show"}
           </button>

@@ -44,7 +44,7 @@ export function SquashToggle({
       role="switch"
       aria-checked={checked}
       onClick={toggle}
-      className="inline-flex items-center gap-3 font-sans text-body"
+      className="tap inline-flex items-center gap-3 font-sans text-body"
     >
       <span
         className={`relative inline-block h-6 w-11 rounded-pill border transition-colors duration-(--dur-quick) ${

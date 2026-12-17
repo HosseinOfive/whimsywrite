@@ -43,7 +43,7 @@ export function RegisterForm({ next }: { next: string }) {
         setNote(
           <>
             An account already uses that email.{" "}
-            <Link href={loginHref} className="underline underline-offset-4">
+            <Link href={loginHref} className="tap underline underline-offset-4">
               Sign in instead
             </Link>
             .
@@ -67,7 +67,7 @@ export function RegisterForm({ next }: { next: string }) {
       </Button>
       <p className="text-body text-ink-soft">
         Already have one?{" "}
-        <Link href={loginHref} className="text-ink underline underline-offset-4">
+        <Link href={loginHref} className="tap text-ink underline underline-offset-4">
           Sign in
         </Link>
         .

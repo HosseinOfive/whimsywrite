@@ -21,7 +21,7 @@ export default function LandingPage() {
 
       <div className="mt-12 flex items-baseline gap-8">
         <MagneticCTA href="/dashboard">Begin a story</MagneticCTA>
-        <Link href="/login" className="text-body text-ink underline underline-offset-4">
+        <Link href="/login" className="tap text-body text-ink underline underline-offset-4">
           Sign in
         </Link>
       </div>

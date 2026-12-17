@@ -138,6 +138,20 @@
   @media (prefers-reduced-motion: reduce) {
     .press:active, .press-soft:active { scale: none; }
   }
+  /* Hit area: lift a small text control to the §11 44x44 touch minimum without
+     making it look bigger. The padding grows the hit box; the matching negative
+     margin gives the space straight back, so layout is untouched and nothing is
+     painted (these controls have no background or border). §6 asks for exactly
+     this rather than visibly bulkier links.
+     Horizontal padding stays at 12px because the header spaces its links with
+     gap-6: 12 + 12 meets exactly, so neighbouring hit areas touch but never
+     overlap and steal each other's edge. Vertically there is nothing to collide
+     with, so 14px is what carries a 19px rubric link past 44px. */
+  .tap {
+    padding: 14px 12px;
+    margin: -14px -12px;
+  }
+
   /* Drop cap: story opening only, three lines, in ink (not rubric). */
   .dropcap::first-letter {
     float: left;

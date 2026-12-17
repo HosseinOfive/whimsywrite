@@ -54,7 +54,7 @@ export function LoginForm({ next }: { next: string }) {
       </Button>
       <p className="text-body text-ink-soft">
         No account yet?{" "}
-        <Link href={`/register?next=${encodeURIComponent(next)}`} className="text-ink underline underline-offset-4">
+        <Link href={`/register?next=${encodeURIComponent(next)}`} className="tap text-ink underline underline-offset-4">
           Create one
         </Link>
         .
