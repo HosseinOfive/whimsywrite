@@ -1,0 +1,17 @@
+apiVersion: 1
+
+providers:
+  - name: storyforge
+    orgId: 1
+    folder: StoryForge
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    # Edits belong in git, not in the browser; the file is the source of truth.
+    allowUiUpdates: false
+    options:
+      # Deliberately NOT under /var/lib/grafana: that path is the named data
+      # volume, and nesting a read-only bind mount inside it is needless
+      # confusion.
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

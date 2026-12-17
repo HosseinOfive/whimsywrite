@@ -158,6 +158,22 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
+  grafana:
+    image: grafana/grafana:13.4.0
+    ports:
+      - "3000:3000"
+    environment:
+      # From .env, never hard-coded. Phase 9 removes the published port or puts
+      # it behind auth.
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
   prometheus:
     image: prom/prometheus:v3.17.0
     volumes:
@@ -172,3 +188,4 @@ volumes:
   redis_data:
   audio_data:
   prometheus_data:
+  grafana_data:

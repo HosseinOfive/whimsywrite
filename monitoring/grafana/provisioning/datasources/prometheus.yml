@@ -1,0 +1,18 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    # Fixed uid so monitoring/grafana/dashboards/*.json can reference the
+    # datasource by name instead of carrying a generated id that differs per
+    # install. Without this, a provisioned dashboard loses its datasource.
+    uid: sf2-prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    # Provisioned from git: the UI must not be able to drift from the file.
+    editable: false
+    jsonData:
+      # Matches prometheus.yml's scrape_interval so $__rate_interval resolves to
+      # a window wide enough to hold samples (Grafana uses >= 4x this).
+      timeInterval: 15s
