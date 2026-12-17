@@ -22,6 +22,7 @@ class Settings:
     # Not published to the host, so this default only matters for host-side runs,
     # where it fails -> the turn lock fails open (by design).
     REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    COOKIE_SECURE: bool = False  # True in production: cookie is only sent over HTTPS
     @property
     def database_url(self):
         return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"

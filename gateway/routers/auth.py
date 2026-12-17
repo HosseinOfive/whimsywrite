@@ -4,11 +4,21 @@ from ..services.security import hash_password, verify_password, create_access_to
 from ..models.user import UserRegister, UserLogin, UserPublic
 from ..middleware.rbac import require_tier
 from ..middleware.auth import get_current_user, CurrentUser
+from fastapi import APIRouter, HTTPException, Depends, Response
+from ..config import settings
+from ..middleware.auth import get_current_user, CurrentUser, AUTH_COOKIE
 
 router = APIRouter()
 
+
+
+def _cookie_args() -> dict:
+    # Shared by set and delete: a browser only deletes a cookie whose attributes match.
+    return {"httponly": True, "secure": settings.COOKIE_SECURE, "samesite": "lax", "path": "/"}
+
+
 @router.post("/login")
-async def login(data: UserLogin):
+async def login(data: UserLogin, response: Response):
     pool = get_pool()
     async with pool.acquire() as conn:
         user = await conn.fetchrow(
@@ -18,9 +28,18 @@ async def login(data: UserLogin):
     if not user or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     token = create_access_token(user_id=str(user["id"]), tier=user["tier"])
+    response.set_cookie(
+        key=AUTH_COOKIE,
+        value=token,
+        max_age=settings.JWT_EXPIRY_HOURS * 3600,  # cookie dies with the token, not before or after
+        **_cookie_args(),
+    )
     return {"access_token": token, "token_type": "bearer"}
 
 
+@router.post("/logout", status_code=204)
+async def logout(response: Response):
+    response.delete_cookie(key=AUTH_COOKIE, **_cookie_args())
 
 @router.post("/register", response_model=UserPublic)
 async def register(data: UserRegister):
