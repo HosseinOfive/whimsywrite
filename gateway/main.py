@@ -1,4 +1,6 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import FastAPI
 from .database import connect_db, disconnect_db, get_pool
 from .routers import auth
@@ -9,6 +11,7 @@ import logging
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
+from gateway.metrics_refresh import refresh_gauges
 from gateway.redis_client import connect_redis, disconnect_redis
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from gateway.services.a2a_client import AgentError
@@ -25,7 +28,13 @@ logger = logging.getLogger("gateway")
 async def lifespan(app: FastAPI):
     await connect_db()       # runs once on startup
     connect_redis()          # lazy: no network I/O, so a down Redis can't block startup
+    # Keeps sf2_active_games true without doing DB I/O in the scrape path.
+    refresher = asyncio.create_task(refresh_gauges())
     yield
+    # Cancel BEFORE closing the pool, or the next tick queries a closed pool.
+    refresher.cancel()
+    with suppress(asyncio.CancelledError):
+        await refresher
     await disconnect_redis() # shutdown in reverse order of startup
     await disconnect_db()
 

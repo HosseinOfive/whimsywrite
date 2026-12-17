@@ -3,7 +3,7 @@ twice in one process raises Duplicated timeseries."""
 import time
 from functools import wraps
 
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 
 TURNS_SUBMITTED = Counter(
     "sf2_turns_submitted_total",
@@ -30,6 +30,25 @@ TURN_OUTCOMES = Counter(
     ["result"],
 )
 
+# Counted from Postgres, which is the source of truth: an inc/dec gauge in the
+# routes would report 0 after a restart while the DB still held active games,
+# and would be arbitrary across multiple workers. Refreshed in the background
+# (see metrics_refresh.py), NOT at scrape time.
+# With >1 replica each reports the same absolute number: aggregate with max(),
+# never sum().
+ACTIVE_GAMES = Gauge(
+    "sf2_active_games",
+    "Games currently in status=active, counted from Postgres",
+)
+
+# Incremented in the commit node only, so an idempotent replay of a final turn
+# can never double-count an ending.
+STORY_ENDINGS = Counter(
+    "sf2_story_endings_total",
+    "Games that reached an ending, by why they ended",
+    ["ending_type"],
+)
+
 # Same metric name as audio-tools' counter, so panels aggregate across services.
 REDIS_FAIL_OPEN = Counter(
     "sf2_redis_fail_open_total",
@@ -47,6 +66,10 @@ OUTCOMES = ("ok", "error")
 # lets sum(sf2_turn_outcomes_total) reconcile with sf2_turns_submitted_total.
 TURN_RESULTS = ("completed", "replayed", "lock_busy", "conflict", "failed")
 
+# "unknown" guards should_end arriving with no ending_type: that would be a bug,
+# and a bounded extra value surfaces it instead of crashing on labels(None).
+ENDING_TYPES = ("progress_100", "turn_limit", "unknown")
+
 LOCK_TURN = "turn_lock"
 LOCK_TURN_RELEASE = "turn_lock_release"
 REDIS_OPERATIONS = (LOCK_TURN, LOCK_TURN_RELEASE)
@@ -57,6 +80,8 @@ for _r in TURN_RESULTS:
     TURN_OUTCOMES.labels(_r)
 for _o in REDIS_OPERATIONS:
     REDIS_FAIL_OPEN.labels(_o)
+for _e in ENDING_TYPES:
+    STORY_ENDINGS.labels(_e)
 for _a in AGENTS:
     for _o in OUTCOMES:
         AGENT_LATENCY.labels(agent=_a, outcome=_o)

@@ -11,7 +11,7 @@ from gateway.services.ending_client import evaluate_ending
 from gateway.services.lore_client import search_lore
 from gateway.services.memory_client import update_memory
 from gateway.services.story_client import generate_story_turn
-from gateway.metrics import timed_node
+from gateway.metrics import STORY_ENDINGS, timed_node
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +78,11 @@ async def commit(state: StoryState) -> dict:
                 "UPDATE agent_states SET turn_count = $1, updated_at = NOW() WHERE game_id = $2",
                 state["turn_number"], state["game_id"],
             )
+
+    # Only here, after the transaction committed: a replayed final turn never
+    # reaches the graph, so endings can't be double-counted.
+    if state["should_end"]:
+        STORY_ENDINGS.labels(state["ending_type"] or "unknown").inc()
 
     return {"turn_id": str(turn["id"])}
 
