@@ -12,6 +12,14 @@ import { useEffect, useRef } from "react";
  *
  * No magnetic pull and no tilt: these are pressed every turn, and the frequency
  * rule gives the most frequent action the least motion.
+ *
+ * Focus survives the turn. Committing disables every row, which drops focus to
+ * <body>, so a keyboard reader used to land at the top of the document and have
+ * to tab past the whole header again -- every single turn. We put them back on
+ * the first row once the next turn's choices render. The signal for "they were
+ * using the keyboard" is :focus-visible on the row at the moment it was
+ * activated: the browser already decides that, it is true for Enter and Space,
+ * and false for a mouse click, so a mouse user is never yanked anywhere.
  */
 export function Choices({
   choices,
@@ -25,6 +33,17 @@ export function Choices({
   onCommit: (choice: string) => void;
 }) {
   const rows = useRef<(HTMLButtonElement | null)[]>([]);
+  // Set at commit time, consumed when the next set of rows arrives.
+  const returnFocus = useRef(false);
+
+  useEffect(() => {
+    if (busy || !returnFocus.current) return;
+    returnFocus.current = false;
+    rows.current[0]?.focus();
+    // `choices` is a new array per turn, so this runs once the rows have been
+    // replaced. A failed turn re-renders the same choices and also restores,
+    // which is what you want: the reader keeps their place to choose again.
+  }, [choices, busy]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -54,7 +73,10 @@ export function Choices({
               }}
               type="button"
               disabled={busy}
-              onClick={() => onCommit(choice)}
+              onClick={(e) => {
+                returnFocus.current = e.currentTarget.matches(":focus-visible");
+                onCommit(choice);
+              }}
               className={`press-soft flex min-h-11 w-full items-baseline gap-3 px-3 py-3 text-left font-serif text-story transition-colors duration-(--dur-quick) disabled:cursor-not-allowed ${
                 isCommitted
                   ? "bg-rubric text-paper" // the screen's one rubric use while it commits
