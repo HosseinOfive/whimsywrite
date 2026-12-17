@@ -771,7 +771,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Turn outcomes (per minute)",
-      "description": "completed | replayed | lock_busy (duplicate in flight) | conflict (stale turn_number or lost race) | failed (essential agent down -> 502).",
+      "description": "completed | replayed | lock_busy (duplicate in flight) | conflict (stale turn_number or lost race) | failed (essential agent down -> 502) | not_found (404) | already_ended (400).\n\nEvery branch reaching the handler is counted exactly once, so sum(sf2_turn_outcomes_total) == sf2_turns_submitted_total always holds. A drift between them means a dropped increment, not a new failure mode.",
       "datasource": {
         "type": "prometheus",
         "uid": "sf2-prometheus"

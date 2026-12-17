@@ -21,10 +21,11 @@ AGENT_LATENCY = Histogram(
     buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 15, 30, 60),
 )
 
-# How a submitted turn actually ended. Deliberately NOT a catch-all for every
-# HTTP status: the 404 (not yours) and 400 (already ended) branches are request
-# errors, and the per-route status-code metrics cover those. This counter is
-# about turns that got past validation, which is what the cache ratio needs.
+# How a turn SUBMISSION ended. Every branch that reaches the handler body is
+# counted exactly once, so sum(sf2_turn_outcomes_total) ==
+# sf2_turns_submitted_total always holds -- which is what makes the invariant
+# usable for spotting a dropped increment. (422s are rejected by pydantic before
+# the body runs, so they increment neither counter and the identity survives.)
 TURN_OUTCOMES = Counter(
     "sf2_turn_outcomes_total",
     "Outcome of a submitted turn",
@@ -97,9 +98,15 @@ OUTCOMES = ("ok", "error")
 # completed = pipeline ran and committed; replayed = idempotent replay of an
 # already-committed turn (the story-turn cache: served from Postgres, no OpenAI);
 # lock_busy = duplicate still in flight; conflict = stale turn_number or lost race.
-# failed = an essential agent raised; the request becomes a 502. Including it
-# lets sum(sf2_turn_outcomes_total) reconcile with sf2_turns_submitted_total.
-TURN_RESULTS = ("completed", "replayed", "lock_busy", "conflict", "failed")
+# failed        = an essential agent raised; the request becomes a 502
+# not_found     = 404, game does not exist or is not this user's
+# already_ended = 400, the story is already over
+# The last two never become turns, but they DO reach the handler and are already
+# counted as submissions, so they must appear here or the identity above is a
+# lie. They also carry information the HTTP metric cannot: status is grouped to
+# 4xx there, so a 404 and a 409 are indistinguishable.
+TURN_RESULTS = ("completed", "replayed", "lock_busy", "conflict", "failed",
+                "not_found", "already_ended")
 
 # "unknown" guards should_end arriving with no ending_type: that would be a bug,
 # and a bounded extra value surfaces it instead of crashing on labels(None).

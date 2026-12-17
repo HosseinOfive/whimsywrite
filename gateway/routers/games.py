@@ -159,6 +159,7 @@ async def submit_turn(
         )
         if not game:
             # Same 404 for "doesn't exist" and "not yours" -- no enumeration.
+            TURN_OUTCOMES.labels("not_found").inc()
             raise HTTPException(status_code=404, detail="Game not found.")
 
         agent_state = await conn.fetchrow(
@@ -203,6 +204,7 @@ async def submit_turn(
             )
 
         if game["status"] == "ended":
+            TURN_OUTCOMES.labels("already_ended").inc()
             raise HTTPException(status_code=400, detail="This story has already ended.")
 
         state: StoryState = {
