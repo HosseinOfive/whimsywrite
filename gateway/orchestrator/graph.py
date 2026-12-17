@@ -11,11 +11,12 @@ from gateway.services.ending_client import evaluate_ending
 from gateway.services.lore_client import search_lore
 from gateway.services.memory_client import update_memory
 from gateway.services.story_client import generate_story_turn
+from gateway.metrics import timed_node
 
 logger = logging.getLogger(__name__)
 
 # the nodes each retruns the changes
-
+@timed_node("world_builder")
 async def world_builder(state: StoryState) -> dict:
     """Best effort: a turn without a lore is still valid"""
     try:
@@ -24,11 +25,12 @@ async def world_builder(state: StoryState) -> dict:
         logger.exception("Lore retrieval failed for game %s; continuing without lore", state["game_id"])
         return {"retrieved_lore": []}
 
-
+@timed_node("narrative_director")
 async def narrative_director(state: StoryState) -> dict:
     """Essential: AgentError propagates -> 502, nothing committed."""
     return await generate_story_turn(state)      # story_segment, choices, progress_delta
 
+@timed_node("ending_evaluator")
 
 async def ending_evaluator(state: StoryState) -> dict:
     """Essential: turn limits are an acess rule; they mist not lapse when a service os dpwn"""
@@ -43,6 +45,7 @@ async def ending_evaluator(state: StoryState) -> dict:
     }
 
 
+@timed_node("character_director")
 
 
 async def commit(state: StoryState) -> dict:
