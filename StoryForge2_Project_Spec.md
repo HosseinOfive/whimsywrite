@@ -289,6 +289,32 @@ Free users cannot retrieve premium lore documents even if they craft a clever pr
 **Layer 3 — Frontend Gating**
 Premium features are hidden in the UI for free users. This is purely for UX — it does not replace backend enforcement.
 
+### Known defect — an unexpected tier value breaks every turn
+
+> Found during Phase 7 regression testing. **Not yet fixed.**
+
+A `users.tier` value outside `{free, premium, admin}` makes every turn return
+**502**. The agents' `Tier = Literal["free", "premium", "admin"]` rejects the payload,
+so `world_builder` degrades (best-effort) and `narrative_director` fails hard
+(essential) → `AgentError` → 502 *"The story engine is temporarily unavailable."*
+
+That `Literal` is **load-bearing**. Without it, `MAX_TURNS[req.user_tier]` in the
+Ending Evaluator and `TIER_ACCESS[user_tier]` in Knowledge Tools would raise
+`KeyError`. Failing closed on an unknown tier is correct — silently treating `gold` as
+`free` would grant the wrong access.
+
+The defect is the **diagnosis**, not the refusal: a permanent data/config error is
+reported to the user as a transient outage, and nothing at the gateway validates the
+tier claim at the JWT boundary. A JWT with no `tier` claim at all raises `KeyError` in
+`get_current_user` → 500.
+
+**Fix:** validate `payload["tier"]` against the known set in `get_current_user` and
+return a clear, specific error. Note that metrics already handle junk tiers correctly
+— `normalize_tier()` collapses anything unrecognised to `"unknown"`, verified against
+`"gold"`, `""` and `"admin'; DROP TABLE users;--"` with zero new series minted — so
+this is a business-logic gap, not an observability one. Phase 7's panel 6 located it
+immediately via a spike in `narrative_director` essential errors.
+
 ### RBAC Middleware Implementation
 
 ```python
@@ -1208,6 +1234,31 @@ redis_client.setex(cache_key, 86400, audio_file_path)
 
 ### Cache Hit/Miss Tracking for Observability
 
+> **Superseded by what was actually built (Phases 6-7).** There is **no Redis
+> story-turn cache**. The snippet below was the plan; the built system is different
+> and better, so do not reinstate it.
+>
+> The Phase 6 **idempotent replay is** the story-turn cache. A submit whose
+> `turn_number` equals the current `turn_count` replays the committed turn straight
+> from Postgres without calling OpenAI — which is the saving a Redis cache was meant
+> to deliver, except Postgres is already the source of truth, so there is no second
+> copy to invalidate or go stale. Hit rate is therefore:
+>
+> ```promql
+> sum(rate(sf2_turn_outcomes_total{result="replayed"}[$__rate_interval]))
+>   / sum(rate(sf2_turn_outcomes_total{result=~"replayed|completed"}[$__rate_interval]))
+> ```
+>
+> Redis is still used, but only for **locks** (turn and TTS) and the **audio index**.
+> Locks are a cost optimisation, not a correctness mechanism: correctness comes from
+> the Postgres `UNIQUE (game_id, turn_number)` constraint, so a down Redis **fails
+> open** and the turn still runs. Those events are counted as
+> `sf2_redis_fail_open_total{operation}`.
+>
+> Audio caching is real and is tracked by `sf2_audio_requests_total{result}` — see §12.
+
+*Original plan, for reference only:*
+
 ```python
 from prometheus_client import Counter
 
@@ -1289,89 +1340,231 @@ For each genre write 3-5 source documents and chunk them into ~200 word segments
 
 ## 12. Observability — Prometheus & Grafana
 
+> **Status: built and verified (Phase 7).** This section documents what the system
+> actually does. The original plan is preserved in *Divergences from the original
+> plan* below, with the reasoning for each change — several of them matter more than
+> the code.
+
+### Conventions (enforced, not aspirational)
+
+- Metric prefix is `sf2_`; base units in the name (`_seconds`, `_usd`); counters end
+  in `_total`. A gauge never ends in `_total`.
+- **Never label by `game_id`, `user_id`, `turn_id` or any unbounded value.** Labels
+  are small fixed sets. The HTTP metric labels by *route template*
+  (`/games/{game_id}/turn`), never the literal path.
+- **Pre-create every label combination at import.** Otherwise `rate()` returns nothing
+  and ratio panels stay blank until the first event of each kind.
+- Metrics live in each service's own `metrics.py` as process-global singletons;
+  defining one twice raises `Duplicated timeseries`.
+- Each service exposes its own `/metrics`; Prometheus scrapes each separately by
+  **compose service name and container port**, never `localhost`.
+- `PROMETHEUS_DISABLE_CREATED_SERIES=True` in the compose environment of every service
+  that exposes metrics.
+- Any value that becomes a label is validated against a fixed set first
+  (`normalize_tier()`), so a junk value from a caller collapses to `"unknown"` instead
+  of minting a series.
+
 ### Metrics Defined
 
+**`gateway/metrics.py`**
+
 ```python
-# gateway/services/metrics.py
-
-from prometheus_client import Histogram, Counter, Gauge
-
-# Per-agent latency (p50 and p95 tracked automatically by Histogram)
-agent_latency = Histogram(
-    "storyforge_agent_duration_seconds",
-    "Time each agent service takes to respond",
-    ["agent_name"],
-    buckets=[0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0]
-)
-
-# Token cost tracking per agent and user tier
-openai_tokens = Counter(
-    "storyforge_openai_tokens_total",
-    "Total OpenAI tokens consumed",
-    ["agent_name", "user_tier", "model"]
-)
-
-# Hallucination rate (incremented when Narrative Director contradicts world_facts)
-hallucination_events = Counter(
-    "storyforge_hallucination_total",
-    "Times the AI contradicted established world facts"
-)
-
-# Cache performance
-cache_hits = Counter("storyforge_cache_hits_total", "Redis cache hits", ["cache_type"])
-cache_misses = Counter("storyforge_cache_misses_total", "Redis cache misses", ["cache_type"])
-
-# Active games
-active_games = Gauge("storyforge_active_games_total", "Currently active story sessions")
-
-# Story endings by type
-story_endings = Counter(
-    "storyforge_story_endings_total",
-    "Stories that ended",
-    ["ending_type"]  # 'progress_100' or 'turn_limit'
-)
+sf2_turns_submitted_total                                  # counter, no labels
+sf2_agent_call_duration_seconds{agent, outcome}            # histogram
+    buckets: 0.05 0.1 0.25 0.5 1 2 4 8 15 30 60
+sf2_turn_outcomes_total{result}                            # counter
+    result: completed | replayed | lock_busy | conflict | failed
+            | not_found | already_ended
+sf2_active_games                                           # GAUGE (no _total)
+sf2_story_endings_total{ending_type}                       # progress_100 | turn_limit | unknown
+sf2_dependency_calls_total{dependency}
+sf2_dependency_errors_total{dependency, policy}            # policy: essential | best_effort
+sf2_redis_fail_open_total{operation}
+sf2_http_*{handler, method, status}                        # prometheus-fastapi-instrumentator
 ```
+
+Helpers: `timed_node(agent)` decorator, `dependency(name)` async context manager,
+`DEPENDENCY_POLICIES` map. `gateway/metrics_refresh.py` holds the background gauge
+refresher.
+
+**`mcp_servers/{story,knowledge}_tools/metrics.py`**
+
+```python
+sf2_llm_tokens_total{tool, model, kind, user_tier}         # kind: prompt | completion
+sf2_llm_cost_usd_total{tool, model, user_tier}
+sf2_progress_delta_clamped_total{direction}                # story_tools only; low | high
+```
+
+**`mcp_servers/audio_tools/metrics.py`**
+
+```python
+sf2_tts_calls_total{model, user_tier}
+sf2_tts_input_chars_total{model, user_tier}
+sf2_tts_cost_usd_estimated_total{model, user_tier}         # chars/900min x $0.015/min
+sf2_audio_requests_total{result}                           # hit | hit_file | hit_after_lock
+                                                           # | waited | generated
+sf2_redis_fail_open_total{operation}
+```
+
+`character_tools` has **no metrics by design**: it makes no OpenAI calls (DB only).
+
+### Divergences from the original plan, and why
+
+| Planned | Built | Why |
+|---|---|---|
+| `storyforge_*` prefix, metrics in `gateway/services/metrics.py` | `sf2_*`, `gateway/metrics.py` | Shorter prefix; metrics are not a service |
+| Scrape the **4 agent services** | Scrape **api + 3 MCP servers**; agents not scraped at all | Agent latency is measured gateway-side in the LangGraph node, so one observation covers the whole cost the user feels: A2A hop + agent + MCP + OpenAI. Scraping the agents would measure a strict subset and need stitching |
+| `openai_tokens{agent_name, user_tier, model}` in the gateway | `sf2_llm_tokens_total{tool, model, kind, user_tier}` in the MCP servers, plus a separate `sf2_llm_cost_usd_total` | Token counts only exist where the OpenAI response lands, which is the tool, not the agent. `tool` is more precise than `agent_name` (one agent calls several tools). Cost is recorded **at call time in USD** so a later price change never rewrites history |
+| `agent_latency{agent_name}` | `{agent, outcome}` | Without `outcome` you cannot separate a fast success from a fast failure |
+| `cache_hits` / `cache_misses{cache_type}` | `sf2_turn_outcomes_total{result}` + `sf2_audio_requests_total{result}` | There is no Redis story-turn cache. The Phase 6 **idempotent replay is** the story-turn cache: it serves the committed turn from Postgres without calling OpenAI. Hit rate is `replayed / (replayed + completed)`. See §10 |
+| `active_games_total` (Gauge) | `sf2_active_games` | A gauge must not end in `_total` |
+| Active games inc/dec'd in routes | Counted from Postgres by a background task | An inc/dec gauge drifts on restart, is arbitrary across workers, and still *looks* authoritative while lying. Verified: after a cold boot the gauge read the true 14 immediately; inc/dec would have read 0 |
+| `hallucination_events` counter | **Not built** | Needs a detection design first. Backlog |
+| "Build these panels in Grafana once Prometheus is running" | Provisioned from git | A hand-built dashboard is not reproducible. Datasource carries a fixed `uid` (`sf2-prometheus`) so the dashboard JSON can reference it; `editable: false` + `allowUiUpdates: false` so the UI cannot drift from the file |
+| — | `policy` label (`essential` / `best_effort`) | See *Why error rate needs its own counter* below |
+
+`/metrics` on the gateway is a **route, not a `make_asgi_app()` mount**: a mount answers
+`/metrics` with a 307 redirect to `/metrics/`, which Prometheus does not follow. The
+FastAPI instrumentator is attached with `.instrument(app)` and **never** `.expose()` —
+it registers into the same default `prometheus_client` REGISTRY the route already
+reads, so `.expose()` would add a second route on the same path, and FastAPI silently
+serves whichever registered first.
+
+### Why error rate needs its own counter
+
+Best-effort callers catch, log and continue, so `timed_node()` records
+`outcome="ok"` even when the dependency failed. Proven by stopping `world-builder` and
+playing a turn:
+
+```
+sf2_dependency_errors_total{world_builder, best_effort}      1   <- caught
+sf2_agent_call_duration_seconds_count{world_builder, ok}     2   <- "healthy"
+sf2_agent_call_duration_seconds_count{world_builder, error}  0
+sf2_turn_outcomes_total{completed}                           2   <- turn succeeded
+```
+
+A completely dead best-effort dependency reads as 100% healthy on the latency panel
+**and** as a successful turn. So errors are counted inside *every* `except`, including
+the ones that log and continue. `policy` is derived from one central
+`DEPENDENCY_POLICIES` map because the policy belongs to the **call site**, not the
+dependency, and two sites must never disagree about the same dependency.
+
+Redis is the one dependency counted with explicit increments rather than the
+`dependency()` manager: `LockBusy` is raised from inside that block and is a *normal*
+outcome (a duplicate submit), so the manager would score every duplicate as a Redis
+failure. Verified: 3 concurrent identical submits gave 2 `lock_busy` with
+`dependency_errors{redis}` at 0.
 
 ### prometheus.yml
 
 ```yaml
 global:
   scrape_interval: 15s
+  evaluation_interval: 15s
 
 scrape_configs:
-  - job_name: 'api-gateway'
-    static_configs:
-      - targets: ['api:8000']
-
-  - job_name: 'world-builder'
-    static_configs:
-      - targets: ['world-builder:8001']
-
-  - job_name: 'character-director'
-    static_configs:
-      - targets: ['character-director:8002']
-
-  - job_name: 'narrative-director'
-    static_configs:
-      - targets: ['narrative-director:8003']
-
-  - job_name: 'ending-evaluator'
-    static_configs:
-      - targets: ['ending-evaluator:8004']
+  - job_name: api              # targets: ["api:8000"]
+  - job_name: story-tools      # targets: ["story-tools:9001"]
+  - job_name: knowledge-tools  # targets: ["knowledge-tools:9002"]
+  - job_name: audio-tools      # targets: ["audio-tools:9004"]
 ```
+
+Validate after every change — Prometheus must also be restarted:
+
+```bash
+docker compose run --rm --entrypoint promtool prometheus check config /etc/prometheus/prometheus.yml
+```
+
+### Grafana — provisioned from git
+
+```
+monitoring/grafana/provisioning/datasources/prometheus.yml   # uid: sf2-prometheus, isDefault
+monitoring/grafana/provisioning/dashboards/dashboards.yml    # file provider -> /etc/grafana/dashboards
+monitoring/grafana/provisioning/alerting/.gitkeep            # empty; Grafana ERRORs without it
+monitoring/grafana/provisioning/plugins/.gitkeep             # empty; same reason
+monitoring/grafana/dashboards/storyforge.json                # uid: sf2-overview, 14 panels
+```
+
+The datasource sets `jsonData.timeInterval: 15s` to match `scrape_interval`; that is
+what makes `$__rate_interval` resolve to a window wide enough to contain samples.
+Dashboards mount at `/etc/grafana/dashboards`, deliberately **not** under
+`/var/lib/grafana`, which is the named data volume.
 
 ### Grafana Dashboard Panels
 
-Build these panels in Grafana once Prometheus is running:
+All six required panels, plus supporting ones. Use `$__rate_interval` for rates.
 
-1. **Agent Latency p50 and p95** — one line per agent, shows which agent is the bottleneck
-2. **Token Cost Per User Tier** — cost over time, separated by free vs premium vs admin
-3. **Cache Hit Rate** — story turns and audio, should trend upward as stories progress
-4. **Active Games Right Now** — live gauge
-5. **Story Endings Per Hour** — how many stories complete
-6. **Error Rate Per Agent** — alerts if any agent starts failing
+1. **Agent latency p50 + p95**, one line per agent — which agent is the bottleneck
+   `histogram_quantile(0.95, sum by (agent, le) (rate(sf2_agent_call_duration_seconds_bucket[$__rate_interval])))`
+2. **Token cost per tier** ($/hour), plus a second query for TTS estimated cost
+   `sum by (user_tier) (rate(sf2_llm_cost_usd_total[$__rate_interval])) * 3600`
+3. **Cache hit rate**, two series: story turns `replayed / (replayed + completed)`, and
+   audio (every `sf2_audio_requests_total` result except `generated`, over total)
+4. **Active games right now** — stat on `max(sf2_active_games)` (**`max()`, not `sum()`**:
+   with >1 replica each reports the same absolute number)
+5. **Story endings per hour** by type
+   `sum by (ending_type) (increase(sf2_story_endings_total[1h]))`
+6. **Error rate per dependency**, `essential` and `best_effort` distinguishable
+   `rate(errors) / on(dependency) group_left() rate(calls)`
 
----
+Supporting: turn outcomes, Redis fail-open events, HTTP requests by status, TTS
+estimated spend, total spend, turns submitted, tokens/min by tool, `progress_delta`
+clamps.
+
+A ratio panel shows a **gap**, not zero, when there were no calls in the window
+(0/0 is undefined). That is deliberate: a 0% hit rate during idle would be a lie.
+
+### Invariants worth asserting
+
+- `sum(sf2_turn_outcomes_total) == sf2_turns_submitted_total`, always. Every branch
+  reaching the handler body is counted exactly once. 422s are rejected by pydantic
+  *before* the body runs, so they increment neither and the identity survives. A drift
+  means a dropped increment, not a new failure mode.
+- `sf2_active_games` must equal `SELECT count(*) FROM games WHERE status='active'`.
+- One healthy turn = 4 `sf2_dependency_calls_total` agent increments + 2 Redis
+  (lock acquire + release).
+
+### Known gaps and untested paths
+
+- **`hallucination_events` is not built** — needs a detection design.
+- **Pinecone read units are not counted.** The OpenAI half of a turn's embedding cost
+  *is* visible per tier (`tool="search_lore"`), but Pinecone's own billing is not.
+- **`narrative_director`'s internal planner failure is invisible.** `gather_lore()`
+  catches, logs and continues with baseline lore *inside the agent*, and agents are
+  deliberately not scraped. Covering it means either scraping the agents (reversing a
+  deliberate decision) or returning a degradation flag through the A2A artifact.
+- **The gauge refresher's Postgres failure is silent** — it logs and keeps the last
+  value, but no dependency counter covers it.
+- **Never exercised** (each needs a race that cannot be forced on demand):
+  `sf2_audio_requests_total{result="hit_after_lock"}`, and the
+  `turn_lock_release` / `audio_index` / `audio_release` fail-open operations.
+- **Stale series survive a label change.** Panels showed a `(no labels)` and a
+  `tool="embed_text"` series for a while — real history from before `user_tier` was
+  added and before that label was split. They age out with retention.
+- **`get_cached_audio` in audio_tools is dead code** — the gateway never calls it.
+
+### Bugs this phase found (and what they teach)
+
+1. **A decorator silently bound to the wrong function.** `@timed_node("character_director")`
+   sat above `commit` with blank lines between, so Python applied it to `commit`. The
+   histogram published DB-transaction latency under `agent="character_director"` and
+   the real memory path was never timed — which looked exactly like "that agent is
+   suspiciously fast". Python allows blank lines between a decorator and its target;
+   `py_compile` cannot catch this and neither can a casual read.
+2. **`progress_delta` was never bounded below.** `ending_evaluator` clamped only the
+   upper bound, so a model returning 0 pinned progress at 0 forever: `progress_100`
+   became unreachable and a game could only ever end on `turn_limit`. Measured across
+   the existing data: **20 of 81 turns (24.7%) were below `PROGRESS_MIN`, 15 exactly
+   zero**, going back a month. Fixed at both layers — the tool clamps what its own
+   prompt asked for, and `ending_evaluator` gained `MIN_DELTA` because it receives the
+   number across an A2A hop and a trust boundary that checks one end of a range is not
+   checking the range. The clamp is **counted**, because clamping silently is masking.
+3. **A false invariant is worse than no invariant.** The first version of
+   `sf2_turn_outcomes_total` omitted the 404 and 400 branches while
+   `sf2_turns_submitted_total` counted them, so the documented identity held only when
+   a test happened to contain no 404s. Fixed by making it true, not by documenting the
+   exception.
+4. **An unexpected `users.tier` value 502s every turn** — see §5.
 
 ## 13. Frontend — Next.js
 
@@ -1869,19 +2062,42 @@ Given 5-8 hours per week. Do not skip phases. Each phase builds on the last.
 
 ---
 
-### Phase 7 — Observability (Weeks 14-15)
+### Phase 7 — Observability (Weeks 14-15) — COMPLETE
 
-**Goal:** Prometheus collecting metrics. Grafana dashboard live.
+**Goal:** Prometheus collecting metrics from every service that does meaningful work.
+Grafana dashboard live and provisioned from git.
 
-- Add Prometheus metric instrumentation to the API gateway (see Section 12)
-- Add per-agent latency tracking in the LangGraph node functions
-- Add token cost counters in each MCP server
-- Add cache hit/miss counters
-- Write `monitoring/prometheus.yml`
-- Configure Grafana data source pointing to Prometheus
-- Build the six Grafana dashboard panels (see Section 12)
+- [x] Prometheus instrumentation on the API gateway (see Section 12)
+- [x] Per-agent latency in the LangGraph node functions, with an `outcome` label
+- [x] Token + USD cost counters in story-tools and knowledge-tools, labelled by
+      `user_tier` carried from the JWT
+- [x] TTS cost/outcome counters in audio-tools
+- [x] Turn outcome counters; **the idempotent replay is the story-turn cache**, not a
+      Redis cache (see §10)
+- [x] `sf2_active_games` gauge, counted from Postgres by a background refresher
+- [x] `sf2_story_endings_total{ending_type}`, incremented on real commit only
+- [x] **Dependency call/error counters with an `essential`/`best_effort` policy label**
+      — the panel the latency chart cannot give you (see §12)
+- [x] Per-route HTTP metrics, reusing the existing `/metrics` route
+- [x] `monitoring/prometheus.yml` — api + 3 MCP servers (agents deliberately not
+      scraped)
+- [x] Grafana datasource **and** dashboard provisioned from git, pinned image
+- [x] 14 panels, all six required ones plus supporting
 
-**Phase 7 done when:** Grafana dashboard shows live agent latency, token cost, cache hit rate, and active games.
+**Phase 7 done when:** the Grafana dashboard shows live data for agent latency p50/p95
+per agent, token cost per tier, cache hit rate (story + audio), active games, story
+endings by type, and error rate per dependency — with **no panel showing "No data"**.
+
+**Verified:** all 14 panels returned data when every panel's PromQL was replayed
+through Grafana's own datasource proxy. Failure paths were *injected*, not assumed:
+`world-builder` stopped (turn still succeeded, best-effort error counted while the
+latency panel still read `ok`), `narrative-director` stopped (502 corroborated across
+four independent metrics), `redis` stopped (fail-open, turn still 200), concurrent
+duplicate submits, stale `turn_number`, final-turn replay (no double-counted ending),
+and a cold boot of the whole stack from the committed compose file.
+
+Three bugs were found and fixed along the way, two of them pre-existing; see
+*Bugs this phase found* in §12 and the defect in §5.
 
 ---
 
@@ -1924,6 +2140,10 @@ Given 5-8 hours per week. Do not skip phases. Each phase builds on the last.
 ## 17. Environment Variables
 
 ### .env.example
+
+> **Note:** this file is specified here but **does not exist in the repo**, even though
+> `.gitignore` already whitelists it (`!.env.example`). `.env` itself carries all of
+> these, `GRAFANA_PASSWORD` included. Creating it is on the backlog.
 
 ```bash
 # PostgreSQL
