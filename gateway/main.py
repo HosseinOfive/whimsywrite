@@ -7,10 +7,10 @@ from gateway.routers import narration
 
 import logging
 
-from fastapi import Request
+from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from gateway.redis_client import connect_redis, disconnect_redis
-
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from gateway.services.a2a_client import AgentError
 
 logging.basicConfig(
@@ -57,6 +57,10 @@ async def db_test():
         result = await conn.fetchval("SELECT COUNT(*) FROM users")
     return {"database": "connected", "user_count": result}
 
- 
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
 app.include_router(games.router, prefix="/games", tags=["games"])
 app.include_router(narration.router, prefix="/narrate", tags=["narration"])

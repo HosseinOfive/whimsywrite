@@ -39,10 +39,12 @@ services:
       - PINECONE_API_KEY=${PINECONE_API_KEY}
       - PINECONE_HOST=${PINECONE_HOST}
   api:
+    
     build: ./gateway
     ports:
       - "8000:8000"
     environment:
+      - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - POSTGRES_HOST=db
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - JWT_SECRET=${JWT_SECRET}

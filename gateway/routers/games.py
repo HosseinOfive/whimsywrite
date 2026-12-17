@@ -15,11 +15,11 @@ import logging
 from gateway.orchestrator.graph import story_graph
 from uuid import UUID
 from gateway.services.locks import LockBusy, redis_lock
+from gateway.metrics import TURNS_SUBMITTED
 
 # Must exceed the worst-case pipeline time. If a turn ever runs longer, the lock
 # expires and a duplicate may start, and the UNIQUE constraint still protects the data.
 TURN_LOCK_TTL_SECONDS = 120
-
 
 
 
@@ -140,6 +140,8 @@ async def submit_turn(
       anything else                 -> 409 (stale client)
     Postgres UNIQUE (game_id, turn_number) is the backstop for races between check and commit.
     """
+    TURNS_SUBMITTED.inc()
+
     pool = get_pool()
 
     async with pool.acquire() as conn:
