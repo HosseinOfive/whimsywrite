@@ -18,8 +18,27 @@ class GameSummary(BaseModel):
     title: str
     genre: str
     progress: int
+    turn_count: int           # the dashboard volume reads "turn 4 - 48%"
     status: Literal["active", "ended"]
     created_at: datetime
+
+
+class GameCreated(BaseModel):
+    """What POST /games/new returns. Only game_id is load-bearing (the client
+    navigates to it); the rest spares the story page one fetch on arrival."""
+    game_id: str              # NOT `id`: GameDetail uses `id`, and these are different shapes
+    title: str
+    genre: str
+    progress: int
+    status: Literal["active", "ended"]
+
+
+class Genre(BaseModel):
+    id: str
+    name: str
+    description: str | None   # the column is nullable
+    tier_required: str
+    locked: bool              # computed per request for THIS user's tier
 
 
 class TurnEntry(BaseModel):

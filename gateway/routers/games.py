@@ -17,7 +17,7 @@ from uuid import UUID
 from gateway.services.locks import LockBusy, redis_lock
 from gateway.metrics import LOCK_TURN, TURN_OUTCOMES, TURNS_SUBMITTED
 from gateway.middleware.rbac import tier_allows
-from gateway.models.game import GameCreate, TurnSubmit, GameSummary, GameDetail
+from gateway.models.game import GameCreate, TurnSubmit, GameSummary, GameDetail, GameCreated
 # Must exceed the worst-case pipeline time. If a turn ever runs longer, the lock
 # expires and a duplicate may start, and the UNIQUE constraint still protects the data.
 TURN_LOCK_TTL_SECONDS = 120
@@ -33,7 +33,7 @@ router = APIRouter()
 CONCURRENT_GAME_LIMIT = {"free": 1, "premium": 5, "admin": 9999}
 
 
-@router.post("/new")
+@router.post("/new", response_model=GameCreated)
 async def create_game(
     payload: GameCreate,
     current_user: CurrentUser = Depends(get_current_user),
@@ -67,10 +67,14 @@ async def create_game(
             current_user.id,
         )
         if active_count >= limit:
+            # This sentence is shown to the player verbatim, so it follows the
+            # interface's voice (DESIGN.md s10): what happened, then what to do.
+            # No "game(s)": a machine plural in a sentence a person reads.
+            stories = "story" if limit == 1 else "stories"
             raise HTTPException(
                 status_code=403,
-                detail=f"Your tier ({current_user.tier}) allows {limit} active game(s). "
-                       f"Finish or end one before starting another.",
+                detail=f"The {current_user.tier} tier allows {limit} active {stories} "
+                       f"at a time. Finish one before starting another.",
             )
 
         # --- Create game + agent_states together, atomically ---
@@ -107,9 +111,11 @@ async def list_games(
 ):
     """List the current user's games, newest first. Optional ?status= filter."""
     query = """
-        SELECT g.id, g.title, gen.name AS genre, g.progress, g.status, g.created_at
+        SELECT g.id, g.title, gen.name AS genre, g.progress, g.status, g.created_at,
+               a.turn_count
         FROM games g
         JOIN genres gen ON gen.id = g.genre_id
+        JOIN agent_states a ON a.game_id = g.id
         WHERE g.user_id = $1
           AND ($2::text IS NULL OR g.status = $2)
         ORDER BY g.created_at DESC

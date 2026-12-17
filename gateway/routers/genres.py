@@ -4,11 +4,12 @@ from fastapi import APIRouter, Depends
 from gateway.database import get_pool
 from gateway.middleware.auth import get_current_user, CurrentUser
 from gateway.middleware.rbac import tier_allows
+from gateway.models.game import Genre
 
 router = APIRouter()
 
 
-@router.get("")
+@router.get("", response_model=list[Genre])
 async def list_genres(current_user: CurrentUser = Depends(get_current_user)):
     """
     Every genre, with `locked` computed for THIS user's tier.
