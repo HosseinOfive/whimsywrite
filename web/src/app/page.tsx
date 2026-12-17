@@ -1,4 +1,8 @@
 // Temporary design specimen: replaced by the landing page in step 4.
+import { MagneticCTA } from "@/components/motion/MagneticCTA";
+import { TiltCard } from "@/components/motion/TiltCard";
+
+
 const GENRES = [
   { key: "fantasy", ink: "vermilion" },
   { key: "horror", ink: "dragon's blood" },
@@ -7,6 +11,7 @@ const GENRES = [
 
 export default function Specimen() {
   return (
+    
     <main className="mx-auto max-w-6xl px-6 py-16">
       <p className="rubric">Design specimen · temporary</p>
       <h1 className="mt-2 font-serif text-title">StoryForge 2.0</h1>
@@ -40,6 +45,18 @@ export default function Specimen() {
           </section>
         ))}
       </div>
+          <section className="mt-16 border-t border-rule pt-6">
+        <p className="rubric">Motion</p>
+        <div className="mt-6 flex flex-wrap items-start gap-12">
+          <MagneticCTA href="/">Begin a story</MagneticCTA>
+          <TiltCard className="w-64 bg-paper-2 p-4">
+            <p className="rubric">fantasy</p>
+            <p className="mt-1 font-serif text-body">The Ashen Court</p>
+            <p className="mt-2 text-meta tabular-nums text-ink-soft">turn 4 · 48%</p>
+          </TiltCard>
+          <button className="press border border-ink px-4 py-2 font-sans text-body">Press me</button>
+        </div>
+      </section>
     </main>
   );
 }

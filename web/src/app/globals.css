@@ -102,7 +102,18 @@
     letter-spacing: 0.08em;
     color: var(--ink-soft);
   }
+    /* Press: the individual `scale` property, NOT `transform`. Motion components
+     write their x/y/rotate into an inline `transform`; `scale` composes with it
+     instead of being overwritten, so one class works on plain and animated elements. */
+  .press {
+    transition: scale var(--dur-press) var(--ease-out);
+  }
+  .press:active { scale: 0.97; }
+  .press-soft:active { scale: 0.98; } /* choices: pressed every turn, so even less */
 
+  @media (prefers-reduced-motion: reduce) {
+    .press:active, .press-soft:active { scale: none; }
+  }
   /* Drop cap: story opening only, three lines, in ink (not rubric). */
   .dropcap::first-letter {
     float: left;
