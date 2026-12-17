@@ -155,7 +155,17 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - api
 volumes:
   postgres_data:
   redis_data:
   audio_data:
+  prometheus_data:
