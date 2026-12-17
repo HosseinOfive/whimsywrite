@@ -22,7 +22,10 @@ export function ProgressRule({ progress, turn }: { progress: number; turn: numbe
         />
       </div>
       <p className="mt-2 text-meta tabular-nums text-ink-soft">
-        turn {turn} · {pct}%
+        {/* A story whose opening turn is still being written is on no turn at all.
+            "turn 0 · 0%" would be two numbers standing in for a missing state, and
+            the dashboard already says this the same way. */}
+        {turn < 1 ? "not yet begun" : `turn ${turn} · ${pct}%`}
       </p>
     </div>
   );

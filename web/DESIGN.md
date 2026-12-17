@@ -116,7 +116,8 @@ Each component has one behaviour, and each behaviour reflects a real state.
 
 **Story transcript** (`/play/[id]`)
 - Past turns: the player's choice in Literata italic `--ink-soft`, then the segment in `--ink`. The record reads like a book, with choices as the narrator's asides.
-- New text streams in **at a steady pace, separate from network chunks** (60 characters per second). Text already shown never animates again: not on a resync, not on a reload.
+- New text streams in **at a steady pace, separate from network chunks**. Text already shown never animates again: not on a resync, not on a reload.
+- **Measured pacing:** the floor is 60 characters per second, but the reveal also drains whatever is waiting within about 1.2s, so it starts fast and decelerates. Because a segment arrives whole (see the honest limit below), that adaptive rate is the one that actually runs: a 468-character segment revealed in **2.8s, averaging ~169 characters per second**, measured in the browser. The 60/s floor only governs the last few characters. A literal 60/s would take 7.8s for that segment, on top of the ~8s the turn already took, so the current behaviour is deliberate — but it is not "60 characters per second", and this line says what it is.
 - **Honest limit:** the story text is generated inside an MCP tool behind an A2A agent, so it arrives **whole** when `narrative_director` finishes, not token by token. The paced reveal is what makes it read as a stream; the stage notes in the margin are the part that is genuinely live. True token streaming would need A2A `message/stream` plus MCP progress, and is a possible extension — it is not faked here.
 
 **Choices**
