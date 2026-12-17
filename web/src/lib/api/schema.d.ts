@@ -111,6 +111,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/lore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Lore
+         * @description Add one passage to the lore library.
+         *
+         *     upload_lore is an MCP tool with no authorisation of its own, so this route is
+         *     the only thing standing between the open tool and the library.
+         */
+        post: operations["add_lore_admin_lore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/grafana/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Grafana Proxy
+         * @description Serve Grafana through an admin-gated path, so it is never reachable directly.
+         *
+         *     Grafana runs with serve_from_sub_path=true, which means it expects its own
+         *     sub-path on every incoming request. The browser asks Next for
+         *     /api/admin/grafana/..., Next's rewrite strips /api before the gateway sees it,
+         *     so the prefix is put back here -- otherwise Grafana answers 404 for its own
+         *     assets and the iframe renders an empty page.
+         *
+         *     The session cookie is deliberately not forwarded. Grafana has no use for it
+         *     (it is configured for anonymous Viewer access) and it is a StoryForge
+         *     credential, which has no business leaving the gateway.
+         */
+        get: operations["grafana_proxy_admin_grafana__path__get"];
+        put?: never;
+        /**
+         * Grafana Proxy
+         * @description Serve Grafana through an admin-gated path, so it is never reachable directly.
+         *
+         *     Grafana runs with serve_from_sub_path=true, which means it expects its own
+         *     sub-path on every incoming request. The browser asks Next for
+         *     /api/admin/grafana/..., Next's rewrite strips /api before the gateway sees it,
+         *     so the prefix is put back here -- otherwise Grafana answers 404 for its own
+         *     assets and the iframe renders an empty page.
+         *
+         *     The session cookie is deliberately not forwarded. Grafana has no use for it
+         *     (it is configured for anonymous Viewer access) and it is a StoryForge
+         *     credential, which has no business leaving the gateway.
+         */
+        post: operations["grafana_proxy_admin_grafana__path__get"];
+        delete?: never;
+        /**
+         * Grafana Proxy
+         * @description Serve Grafana through an admin-gated path, so it is never reachable directly.
+         *
+         *     Grafana runs with serve_from_sub_path=true, which means it expects its own
+         *     sub-path on every incoming request. The browser asks Next for
+         *     /api/admin/grafana/..., Next's rewrite strips /api before the gateway sees it,
+         *     so the prefix is put back here -- otherwise Grafana answers 404 for its own
+         *     assets and the iframe renders an empty page.
+         *
+         *     The session cookie is deliberately not forwarded. Grafana has no use for it
+         *     (it is configured for anonymous Viewer access) and it is a StoryForge
+         *     credential, which has no business leaving the gateway.
+         */
+        options: operations["grafana_proxy_admin_grafana__path__get"];
+        /**
+         * Grafana Proxy
+         * @description Serve Grafana through an admin-gated path, so it is never reachable directly.
+         *
+         *     Grafana runs with serve_from_sub_path=true, which means it expects its own
+         *     sub-path on every incoming request. The browser asks Next for
+         *     /api/admin/grafana/..., Next's rewrite strips /api before the gateway sees it,
+         *     so the prefix is put back here -- otherwise Grafana answers 404 for its own
+         *     assets and the iframe renders an empty page.
+         *
+         *     The session cookie is deliberately not forwarded. Grafana has no use for it
+         *     (it is configured for anonymous Viewer access) and it is a StoryForge
+         *     credential, which has no business leaving the gateway.
+         */
+        head: operations["grafana_proxy_admin_grafana__path__get"];
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -227,8 +322,35 @@ export interface paths {
          *       turn_number == turn_count     -> retry: replay the committed turn if the choice matches
          *       anything else                 -> 409 (stale client)
          *     Postgres UNIQUE (game_id, turn_number) is the backstop for races between check and commit.
+         *
+         *     The streaming endpoint below does the same thing through the same checks; this
+         *     one stays because it is the documented contract, and what curl and tests use.
          */
         post: operations["submit_turn_games__game_id__turn_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/games/{game_id}/turn/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stream Turn
+         * @description The same turn as above, reported while it happens.
+         *
+         *     POST, not GET, and deliberately not an EventSource endpoint: with SameSite=Lax
+         *     a cross-site link could trigger a cookie-authenticated GET, and that GET would
+         *     spend money. The client reads this with fetch and parses the frames itself.
+         */
+        post: operations["stream_turn_games__game_id__turn_stream_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -369,6 +491,37 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * LoreUpload
+         * @description One passage for the lore library. Mirrors knowledge_tools' LoreChunk, whose
+         *     tier_required decides which readers the passage may ever be retrieved for.
+         */
+        LoreUpload: {
+            /** Text */
+            text: string;
+            /** Genre */
+            genre: string;
+            /** Document Name */
+            document_name: string;
+            /**
+             * Tier Required
+             * @default free
+             * @enum {string}
+             */
+            tier_required: "free" | "premium" | "admin";
+        };
+        /** LoreUploaded */
+        LoreUploaded: {
+            /** Document Name */
+            document_name: string;
+            /** Genre */
+            genre: string;
+            /**
+             * Tier Required
+             * @enum {string}
+             */
+            tier_required: "free" | "premium" | "admin";
         };
         /** TurnEntry */
         TurnEntry: {
@@ -600,6 +753,163 @@ export interface operations {
             };
         };
     };
+    add_lore_admin_lore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoreUpload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoreUploaded"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    grafana_proxy_admin_grafana__path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    grafana_proxy_admin_grafana__path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    grafana_proxy_admin_grafana__path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    grafana_proxy_admin_grafana__path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     health_check_health_get: {
         parameters: {
             query?: never;
@@ -757,6 +1067,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TurnResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_turn_games__game_id__turn_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                game_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TurnSubmit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

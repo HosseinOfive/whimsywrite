@@ -11,3 +11,5 @@ export type TurnEntry = S["TurnEntry"];
 export type Genre = S["Genre"];
 export type TurnResult = S["TurnResult"];
 export type CurrentUserPublic = S["CurrentUserPublic"];
+export type LoreUpload = S["LoreUpload"];
+export type LoreUploaded = S["LoreUploaded"];

@@ -3,7 +3,8 @@ import { notFound } from "next/navigation";
 import { AppHeader } from "@/components/AppHeader";
 import { ApiError } from "@/lib/api/errors";
 import { serverApi } from "@/lib/api/server";
-import type { CurrentUserPublic, GameDetail } from "@/lib/api/types";
+import { getCurrentUser } from "@/lib/api/me";
+import type { GameDetail } from "@/lib/api/types";
 import { PlayClient } from "./PlayClient";
 
 export const metadata: Metadata = { title: "Reading" };
@@ -25,15 +26,16 @@ export default async function PlayPage({ params }: { params: Promise<{ id: strin
 
   // Two round trips, not one: /auth/me reads the JWT's claims and touches no
   // table, and the alternative is putting the tier into the game payload, where
-  // it does not belong.
-  const me = await serverApi<CurrentUserPublic>("/auth/me", returnTo);
+  // it does not belong. getCurrentUser is cached per render, so the identical
+  // call inside AppHeader below costs nothing -- hence the shared returnTo.
+  const me = await getCurrentUser(returnTo);
 
   return (
     // The genre switches --rubric and nothing else (DESIGN.md §4). An unknown
     // genre simply matches no selector, which leaves the default vermilion.
     <div data-genre={game.genre}>
       <main className="mx-auto max-w-4xl px-6 py-8">
-        <AppHeader />
+        <AppHeader returnTo={returnTo} />
         <PlayClient initial={game} tier={me.tier} />
       </main>
     </div>
