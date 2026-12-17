@@ -1,19 +1,18 @@
-from prometheus_client import Counter
-
+"""Prometheus metrics for the gateway. Import-time singletons: defining a metric
+twice in one process raises Duplicated timeseries."""
 import time
 from functools import wraps
+
 from prometheus_client import Counter, Histogram
-
-
 
 TURNS_SUBMITTED = Counter(
     "sf2_turns_submitted_total",
     "Turn submissions received by the gateway",
 )
 
-
-
-
+# Measured on the GATEWAY side, in the LangGraph node, so one observation covers
+# the whole cost the user feels: A2A hop + agent + MCP + OpenAI. That is why the
+# four agent services are not scraped themselves.
 AGENT_LATENCY = Histogram(
     "sf2_agent_call_duration_seconds",
     "Wall time of one LangGraph node calling its A2A agent",
@@ -21,7 +20,50 @@ AGENT_LATENCY = Histogram(
     buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 15, 30, 60),
 )
 
+# How a submitted turn actually ended. Deliberately NOT a catch-all for every
+# HTTP status: the 404 (not yours) and 400 (already ended) branches are request
+# errors, and the per-route status-code metrics cover those. This counter is
+# about turns that got past validation, which is what the cache ratio needs.
+TURN_OUTCOMES = Counter(
+    "sf2_turn_outcomes_total",
+    "Outcome of a submitted turn",
+    ["result"],
+)
+
+# Same metric name as audio-tools' counter, so panels aggregate across services.
+REDIS_FAIL_OPEN = Counter(
+    "sf2_redis_fail_open_total",
+    "Times Redis was unavailable and we continued without it",
+    ["operation"],
+)
+
+AGENTS = ("world_builder", "narrative_director", "ending_evaluator", "character_director")
+OUTCOMES = ("ok", "error")
+
+# completed = pipeline ran and committed; replayed = idempotent replay of an
+# already-committed turn (the story-turn cache: served from Postgres, no OpenAI);
+# lock_busy = duplicate still in flight; conflict = stale turn_number or lost race.
+# failed = an essential agent raised; the request becomes a 502. Including it
+# lets sum(sf2_turn_outcomes_total) reconcile with sf2_turns_submitted_total.
+TURN_RESULTS = ("completed", "replayed", "lock_busy", "conflict", "failed")
+
+LOCK_TURN = "turn_lock"
+LOCK_TURN_RELEASE = "turn_lock_release"
+REDIS_OPERATIONS = (LOCK_TURN, LOCK_TURN_RELEASE)
+
+# Pre-create every combination so the series exist at 0; otherwise rate()
+# returns nothing and the ratio panels break until the first event of each kind.
+for _r in TURN_RESULTS:
+    TURN_OUTCOMES.labels(_r)
+for _o in REDIS_OPERATIONS:
+    REDIS_FAIL_OPEN.labels(_o)
+for _a in AGENTS:
+    for _o in OUTCOMES:
+        AGENT_LATENCY.labels(agent=_a, outcome=_o)
+
+
 def timed_node(agent: str):
+    """Time one LangGraph node. Records on every exit path, success or raise."""
     def decorator(fn):
         @wraps(fn)
         async def wrapper(*args, **kwargs):

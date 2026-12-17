@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 from redis.exceptions import RedisError
 
+from gateway.metrics import REDIS_FAIL_OPEN
 from gateway.redis_client import get_redis
 
 logger = logging.getLogger(__name__)
@@ -28,7 +29,9 @@ class LockBusy(Exception):
 
 
 @asynccontextmanager
-async def redis_lock(key: str, ttl_seconds: int):
+async def redis_lock(key: str, ttl_seconds: int, operation: str):
+    """`operation` is the metric label for this lock's fail-open events: the key
+    itself carries a game id and must never become a label."""
     client = get_redis()
     token = secrets.token_hex(16)   # proves ownership at release time
     have_lock = False
@@ -39,6 +42,7 @@ async def redis_lock(key: str, ttl_seconds: int):
             raise LockBusy(key)
         have_lock = True
     except RedisError:
+        REDIS_FAIL_OPEN.labels(operation).inc()
         logger.warning("Redis unavailable; running without lock %s (fail open)", key)
 
     try:
@@ -48,4 +52,5 @@ async def redis_lock(key: str, ttl_seconds: int):
             try:
                 await client.eval(_RELEASE_IF_OWNER, 1, key, token)
             except RedisError:
+                REDIS_FAIL_OPEN.labels(f"{operation}_release").inc()
                 logger.warning("Could not release lock %s; it expires in %ss", key, ttl_seconds)

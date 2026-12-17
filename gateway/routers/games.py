@@ -15,7 +15,7 @@ import logging
 from gateway.orchestrator.graph import story_graph
 from uuid import UUID
 from gateway.services.locks import LockBusy, redis_lock
-from gateway.metrics import TURNS_SUBMITTED
+from gateway.metrics import LOCK_TURN, TURN_OUTCOMES, TURNS_SUBMITTED
 
 # Must exceed the worst-case pipeline time. If a turn ever runs longer, the lock
 # expires and a duplicate may start, and the UNIQUE constraint still protects the data.
@@ -122,8 +122,10 @@ def _turn_response(*, turn_id, story_segment, choices, progress,
     }
 
 
-def _conflict(message: str, turn_count: int) -> HTTPException:
+def _conflict(message: str, turn_count: int, result: str) -> HTTPException:
     # turn_count lets the client resync: the next valid submit is turn_count + 1.
+    # `result` is required so no 409 branch can be added without being counted.
+    TURN_OUTCOMES.labels(result).inc()
     return HTTPException(status_code=409, detail={"error": message, "turn_count": turn_count})
 
 
@@ -178,6 +180,7 @@ async def submit_turn(
             # The opening turn stores NULL; the client sends "".
             if last and (last["user_choice"] or "") == payload.choice:
                 logger.info("turn replay game=%s turn=%s", game_id, turn_count)
+                TURN_OUTCOMES.labels("replayed").inc()
                 should_end = game["status"] == "ended"
                 return _turn_response(
                     turn_id=str(last["id"]),
@@ -188,12 +191,15 @@ async def submit_turn(
                     ending_type=game["ending_type"],
                     ending_summary=game["ending_summary"],
                 )
-            raise _conflict(f"Turn {turn_count} was already played with a different choice.", turn_count)
+            raise _conflict(
+                f"Turn {turn_count} was already played with a different choice.",
+                turn_count, "conflict",
+            )
 
         if payload.turn_number != turn_count + 1:
             raise _conflict(
                 f"Turn {payload.turn_number} is out of date; this game is on turn {turn_count}.",
-                turn_count,
+                turn_count, "conflict",
             )
 
         if game["status"] == "ended":
@@ -224,18 +230,30 @@ async def submit_turn(
     # lock keys for games that aren't theirs.
     lock_key = f"lock:turn:{game_id}:{payload.turn_number}"
     try:
-        async with redis_lock(lock_key, TURN_LOCK_TTL_SECONDS):
+        async with redis_lock(lock_key, TURN_LOCK_TTL_SECONDS, LOCK_TURN):
             final = await story_graph.ainvoke(state)
     except LockBusy:
         # Duplicate submit while the first is still generating: fail fast, pay nothing.
         logger.info("turn lock busy (duplicate in flight) game=%s turn=%s", game_id, payload.turn_number)
-        raise _conflict("This turn is already being generated. Retry in a moment.", turn_count)
+        raise _conflict(
+            "This turn is already being generated. Retry in a moment.",
+            turn_count, "lock_busy",
+        )
     except asyncpg.UniqueViolationError:
         # Another request committed this turn between our check and our commit.
         # The transaction rolled back, so nothing is corrupt; tell the client to resync.
         logger.info("turn conflict (lost race) game=%s turn=%s", game_id, payload.turn_number)
-        raise _conflict("This turn was just played by another request.", payload.turn_number)
+        raise _conflict(
+            "This turn was just played by another request.",
+            payload.turn_number, "conflict",
+        )
+    except Exception:
+        # An essential agent failed: AgentError reaches the app handler as a 502.
+        # Counted here and re-raised, so outcomes reconcile with submissions.
+        TURN_OUTCOMES.labels("failed").inc()
+        raise
 
+    TURN_OUTCOMES.labels("completed").inc()
     return _turn_response(
         turn_id=final["turn_id"],
         story_segment=final["story_segment"],
