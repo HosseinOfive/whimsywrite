@@ -26,7 +26,11 @@ export function SquashToggle({
     onChange(next);
     if (reduced) return;
     // Squash anchored on the side it lands on, so it reads as hitting the wall.
-    thumb.current.style.transformOrigin = next ? "right center" : "left center";
+    // Set through animate() rather than by writing thumb.current.style: Motion owns
+    // this element's style, and a direct mutation races its own next commit.
+    // Its own zero-duration call, because `times` below describes 4 keyframes and
+    // a one-shot string value would not match that length.
+    animate(thumb.current, { transformOrigin: next ? "right center" : "left center" }, { duration: 0 });
     animate(
       thumb.current,
       { scaleX: [1, 1.3, 0.88, 1], scaleY: [1, 0.85, 1.1, 1] }, // stretch in flight, squash on landing

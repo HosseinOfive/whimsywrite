@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useReducedMotion } from "motion/react";
 
-const BASE_CPS = 60 / 1000; // 200 chars/s, expressed per ms (≈5 ms/char, DESIGN.md §8)
-const MAX_LAG_MS = 1200;      // never let the reveal fall more than ~0.4 s behind the network
+const BASE_CPS = 60 / 1000; // 60 chars/s, expressed per ms (~17 ms/char)
+const MAX_LAG_MS = 1200;    // never let the reveal fall more than 1.2 s behind the network
 
 // End index of the last complete sentence in s[0..upTo].
 function sentenceEnd(s: string, upTo: number): number {
@@ -41,12 +41,14 @@ export function StreamingText({
   const target = reduced && streaming ? sentenceEnd(text, text.length) : text.length;
 
   useEffect(() => {
-    if (pos.current >= target) return;
+    // Reduced motion: nothing animates, so there is no reveal state to drive -- the
+    // render derives straight from `target` below. The ref is still levelled up, or
+    // turning the preference back off would re-animate text already read.
     if (reduced) {
-      pos.current = target;
-      setShown(target);
+      pos.current = Math.max(pos.current, target);
       return;
     }
+    if (pos.current >= target) return;
     let raf = 0;
     let prev = performance.now();
     const tick = (now: number) => {
@@ -64,13 +66,18 @@ export function StreamingText({
     return () => cancelAnimationFrame(raf);
   }, [target, reduced]);
 
+  // Under reduced motion the count comes from `target`, not state: that keeps the
+  // effect free of setState, and Math.max means a mid-reveal preference change can
+  // only ever move the reveal forward.
+  const revealed = reduced ? Math.max(shown, target) : shown;
+
   // Screen readers get whole sentences, appended one by one (not every character).
-  const spoken = sentences(text.slice(0, sentenceEnd(text, streaming ? shown : text.length)));
+  const spoken = sentences(text.slice(0, sentenceEnd(text, streaming ? revealed : text.length)));
 
   return (
     <>
       <p className={className} aria-hidden="true">
-        {text.slice(0, shown)}
+        {text.slice(0, revealed)}
       </p>
       <span className="sr-only" aria-live="polite">
         {spoken.map((s, i) => (
