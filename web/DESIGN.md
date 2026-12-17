@@ -116,7 +116,8 @@ Each component has one behaviour, and each behaviour reflects a real state.
 
 **Story transcript** (`/play/[id]`)
 - Past turns: the player's choice in Literata italic `--ink-soft`, then the segment in `--ink`. The record reads like a book, with choices as the narrator's asides.
-- New text streams in **at a steady pace, separate from network chunks** (buffered, about 5ms per character, or word-level fade-in). Text already shown never animates again: not on a resync, not on a reload.
+- New text streams in **at a steady pace, separate from network chunks** (60 characters per second). Text already shown never animates again: not on a resync, not on a reload.
+- **Honest limit:** the story text is generated inside an MCP tool behind an A2A agent, so it arrives **whole** when `narrative_director` finishes, not token by token. The paced reveal is what makes it read as a stream; the stage notes in the margin are the part that is genuinely live. True token streaming would need A2A `message/stream` plus MCP progress, and is a possible extension — it is not faked here.
 
 **Choices**
 - A list of rows marked `▸`, set in Literata at story size. Hover darkens the ink (150ms `ease`). Press scale is `0.98`.
@@ -129,7 +130,9 @@ Each component has one behaviour, and each behaviour reflects a real state.
 - Next to it: `turn 4 · 48%` in `--text-meta`, tabular figures.
 
 **Marginalia (stage notes)**
-- Driven only by real SSE node events: "consulting the lore…", "the characters stir…", "weighing an ending…". **If no event arrived, no note is shown.**
+- Driven only by real SSE node events, one per graph node: "consulting the lore…" (`world_builder`), "the narrator takes up the quill…" (`narrative_director`), "weighing an ending…" (`ending_evaluator`), "the characters stir…" (`character_director`). **If no event arrived, no note is shown**, and a node with no copy here gets no note at all.
+- `narrative_director` is the longest wait in a turn by a wide margin (8.4s against 0.8s for the lore, measured), so the margin is never empty where the reader waits most.
+- `character_director` runs **after** the commit, so its note arrives once the page is already on screen. That is honest: it is memory being written for the next turn, not work the reader is waiting on.
 - Literata italic `--ink-soft`, with a 1px `--rule` line on its left edge. Notes appear with a 200ms `ease-out` fade. When the turn completes, they settle to `--ink-faint`, a record of how the page was written.
 
 **Dashboard volumes** (`/dashboard`)

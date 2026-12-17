@@ -8,8 +8,10 @@ import { FormNote } from "@/components/ui/FormNote";
 import { api } from "@/lib/api/client";
 import { ApiError } from "@/lib/api/errors";
 import { tierAllows } from "@/lib/tiers";
+import { streamTurn } from "@/lib/api/stream";
 import type { GameDetail, TurnEntry, TurnResult } from "@/lib/api/types";
 import { Choices } from "./Choices";
+import { applyStage, Marginalia, type Note } from "./Marginalia";
 import { EndingRule } from "./EndingRule";
 import { Narration } from "./Narration";
 
@@ -23,18 +25,30 @@ const POLL_LIMIT = 45;
 
 /** Replace a turn we already hold (a replay returns the committed one) or append it. */
 function upsertTurn(turns: TurnEntry[], entry: TurnEntry): TurnEntry[] {
-  const i = turns.findIndex((t) => t.turn_id === entry.turn_id || t.turn_number === entry.turn_number);
+  const i = turns.findIndex(
+    (t) => t.turn_id === entry.turn_id || t.turn_number === entry.turn_number,
+  );
   if (i === -1) return [...turns, entry];
   const next = turns.slice();
   next[i] = entry;
   return next;
 }
 
-export function PlayClient({ initial, tier }: { initial: GameDetail; tier: string }) {
+export function PlayClient({
+  initial,
+  tier,
+}: {
+  initial: GameDetail;
+  tier: string;
+}) {
   const [game, setGame] = useState<GameDetail>(initial);
   const [phase, setPhase] = useState<Phase>("idle");
   const [note, setNote] = useState<string | null>(null);
   const [committed, setCommitted] = useState<string | null>(null);
+
+  // Stage notes for the turn being written. Cleared at the start of each turn,
+  // because they describe that turn and no other.
+  const [notes, setNotes] = useState<Note[]>([]);
 
   // Which turn is allowed to animate: only one this session actually produced.
   // Anything rebuilt from a snapshot renders instantly, which is StreamingText's
@@ -67,35 +81,63 @@ export function PlayClient({ initial, tier }: { initial: GameDetail; tier: strin
     async (choice: string, turnNumber: number) => {
       setPhase("submitting");
       setNote(null);
+      setNotes([]);
       setCommitted(choice === "" ? null : choice);
       try {
-        const result = await api<TurnResult>(`/games/${gameId}/turn`, {
-          method: "POST",
-          json: { turn_number: turnNumber, choice },
-        });
-        setGame((g) => ({
-          ...g,
-          turn_count: Math.max(g.turn_count, turnNumber),
-          progress: result.progress,
-          status: result.should_end ? "ended" : g.status,
-          ending_type: result.ending_type,
-          ending_summary: result.ending_summary,
-          choices: result.choices,
-          turns: upsertTurn(g.turns, {
-            turn_id: result.turn_id,
-            turn_number: turnNumber,
-            user_choice: choice === "" ? null : choice, // the opening turn stores NULL
-            story_segment: result.story_segment,
-          }),
-        }));
-        setLiveTurnId(result.turn_id);
-        setCommitted(null);
+        let arrived: TurnResult | null = null;
+
+        for await (const event of streamTurn(`/games/${gameId}/turn/stream`, {
+          turn_number: turnNumber,
+          choice,
+        })) {
+          if (event.event === "stage") {
+            // Only notes whose event actually arrived are ever shown (§8).
+            setNotes((current) => applyStage(current, event.data));
+          } else if (event.event === "segment") {
+            // The gateway sends this the moment the turn is committed, before the
+            // post-commit memory work, so the page appears as early as it honestly can.
+            const result = event.data;
+            arrived = result;
+            setGame((g) => ({
+              ...g,
+              turn_count: Math.max(g.turn_count, turnNumber),
+              progress: result.progress,
+              status: result.should_end ? "ended" : g.status,
+              ending_type: result.ending_type,
+              ending_summary: result.ending_summary,
+              choices: result.choices,
+              turns: upsertTurn(g.turns, {
+                turn_id: result.turn_id,
+                turn_number: turnNumber,
+                user_choice: choice === "" ? null : choice, // the opening turn stores NULL
+                story_segment: result.story_segment,
+              }),
+            }));
+            setLiveTurnId(result.turn_id);
+            setCommitted(null);
+          } else if (event.event === "error") {
+            // The response began with a 200, so a failure mid-run can only arrive
+            // as an event. Rethrown as the same ApiError a non-2xx would have
+            // produced, so one catch below handles both.
+            throw new ApiError(event.data.status, event.data.detail);
+          }
+        }
+
+        if (arrived === null) {
+          // The stream ended without committing anything: treat it as a failed
+          // turn rather than silently leaving the page mid-submit.
+          throw new ApiError(
+            502,
+            "That turn didn't finish. Choose again in a moment.",
+          );
+        }
         setPhase("idle");
         return;
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           const detail = err.detail as { turn_count?: number } | null;
-          const serverCount = typeof detail?.turn_count === "number" ? detail.turn_count : null;
+          const serverCount =
+            typeof detail?.turn_count === "number" ? detail.turn_count : null;
           // Both 409s carry the same {error, turn_count}, so the words are not a
           // safe discriminator -- the number is. The gateway always reports the
           // CURRENT count. We submitted turnNumber, i.e. our count plus one, so a
@@ -104,10 +146,14 @@ export function PlayClient({ initial, tier }: { initial: GameDetail; tier: strin
           // other value means we are behind and have to resync.
           if (serverCount === turnNumber - 1) {
             setPhase("waiting");
-            setNote("This turn is already being written. The page will catch up on its own.");
+            setNote(
+              "This turn is already being written. The page will catch up on its own.",
+            );
             return;
           }
-          await resync("This turn was already played elsewhere. Picking up where the story is now.");
+          await resync(
+            "This turn was already played elsewhere. Picking up where the story is now.",
+          );
           return;
         }
         setCommitted(null);
@@ -133,7 +179,12 @@ export function PlayClient({ initial, tier }: { initial: GameDetail; tier: strin
   // requests, one of which is a paid-for turn.
   const openingSent = useRef(false);
   useEffect(() => {
-    if (game.turn_count !== 0 || game.status !== "active" || openingSent.current) return;
+    if (
+      game.turn_count !== 0 ||
+      game.status !== "active" ||
+      openingSent.current
+    )
+      return;
     openingSent.current = true;
     void submit("", 1);
   }, [game.turn_count, game.status, submit]);
@@ -155,7 +206,9 @@ export function PlayClient({ initial, tier }: { initial: GameDetail; tier: strin
           setLiveTurnId(null);
           setCommitted(null);
           setPhase("idle");
-          setNote("That turn was written in another tab. Picking up where the story is now.");
+          setNote(
+            "That turn was written in another tab. Picking up where the story is now.",
+          );
           return;
         }
       } catch {
@@ -176,7 +229,8 @@ export function PlayClient({ initial, tier }: { initial: GameDetail; tier: strin
 
   const busy = phase !== "idle";
   // Only ceremonial when the ending happened here, in front of the reader.
-  const endedThisSession = ended && liveTurnId !== null && lastTurn?.turn_id === liveTurnId;
+  const endedThisSession =
+    ended && liveTurnId !== null && lastTurn?.turn_id === liveTurnId;
 
   return (
     <>
@@ -191,43 +245,47 @@ export function PlayClient({ initial, tier }: { initial: GameDetail; tier: strin
         </div>
       )}
 
-      <div className="mt-8 max-w-[66ch]">
-        {game.turns.map((turn) => (
-          <article key={turn.turn_id} className="mt-8 first:mt-0">
-            {turn.user_choice && (
-              // The player's choice reads as the narrator's aside, not as UI.
-              <p className="mb-4 font-serif text-story italic text-ink-soft">{turn.user_choice}</p>
-            )}
-            <StreamingText
-              text={turn.story_segment}
-              streaming={turn.turn_id === liveTurnId}
-              className={`font-serif text-story text-ink ${
-                turn.turn_number === 1 ? "dropcap" : "pilcrow"
-              }`}
-            />
-          </article>
-        ))}
-      </div>
-
-      {phase === "submitting" && (
-        // One note, for one real in-flight request. Step 6 replaces it with the
-        // graph's actual stage events; until those exist, inventing three of them
-        // would be an indicator reporting nothing (§12 item 5).
-        <p className="marginalia mt-8 max-w-[66ch]" aria-live="polite">
-          the page is being written…
-        </p>
-      )}
-
-      {!ended && game.choices.length > 0 && (
-        <div className="max-w-[66ch]">
-          <Choices
-            choices={game.choices}
-            committed={committed}
-            busy={busy}
-            onCommit={(choice) => void submit(choice, game.turn_count + 1)}
-          />
+      {/* DESIGN.md §6: a ~220px right margin column holds the marginalia at 1024px
+          and up; below that it moves inline, above the choices. One DOM node does
+          both -- the aside sits between transcript and choices, which IS the narrow
+          layout, and explicit grid placement lifts it into the margin on wide
+          screens while the choices stay under the story in column one. */}
+      <div className="mt-8 lg:grid lg:grid-cols-[minmax(0,66ch)_220px] lg:gap-12">
+        <div className="max-w-[66ch] lg:col-start-1">
+          {game.turns.map((turn) => (
+            <article key={turn.turn_id} className="mt-8 first:mt-0">
+              {turn.user_choice && (
+                // The player's choice reads as the narrator's aside, not as UI.
+                <p className="mb-4 font-serif text-story italic text-ink-soft">
+                  {turn.user_choice}
+                </p>
+              )}
+              <StreamingText
+                text={turn.story_segment}
+                streaming={turn.turn_id === liveTurnId}
+                className={`font-serif text-story text-ink ${
+                  turn.turn_number === 1 ? "dropcap" : "pilcrow"
+                }`}
+              />
+            </article>
+          ))}
         </div>
-      )}
+
+        <aside className="mt-8 lg:sticky lg:top-8 lg:col-start-2 lg:row-start-1 lg:mt-0">
+          <Marginalia notes={notes} settled={phase === "idle"} />
+        </aside>
+
+        {!ended && game.choices.length > 0 && (
+          <div className="max-w-[66ch] lg:col-start-1">
+            <Choices
+              choices={game.choices}
+              committed={committed}
+              busy={busy}
+              onCommit={(choice) => void submit(choice, game.turn_count + 1)}
+            />
+          </div>
+        )}
+      </div>
 
       {ended && (
         <section className="mt-12 max-w-[66ch]">
@@ -240,7 +298,9 @@ export function PlayClient({ initial, tier }: { initial: GameDetail; tier: strin
             </p>
           )}
           {game.ending_summary && (
-            <p className="mt-2 font-serif text-story text-ink">{game.ending_summary}</p>
+            <p className="mt-2 font-serif text-story text-ink">
+              {game.ending_summary}
+            </p>
           )}
           <Link
             href="/dashboard"
@@ -254,7 +314,9 @@ export function PlayClient({ initial, tier }: { initial: GameDetail; tier: strin
       {/* Narration is premium-only at the gateway, so it is not rendered at all
           below that tier -- no disabled control advertising a tier you lack.
           tierAllows, not tier === "premium": admin outranks premium there too. */}
-      {tierAllows(tier, "premium") && lastTurn && <Narration turnId={lastTurn.turn_id} />}
+      {tierAllows(tier, "premium") && lastTurn && (
+        <Narration turnId={lastTurn.turn_id} />
+      )}
     </>
   );
 }
