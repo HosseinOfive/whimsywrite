@@ -41,6 +41,18 @@ class Genre(BaseModel):
     locked: bool              # computed per request for THIS user's tier
 
 
+class TurnResult(BaseModel):
+    """One turn's outcome, from a live run or a replay. _turn_response builds both
+    through the same shape on purpose: a client must not be able to tell which it got."""
+    turn_id: str
+    story_segment: str
+    choices: list[str]        # [] when the story ended on this turn
+    progress: int
+    should_end: bool
+    ending_type: str | None   # "progress_100" | "turn_limit"
+    ending_summary: str | None
+
+
 class TurnEntry(BaseModel):
     turn_id: str
     turn_number: int

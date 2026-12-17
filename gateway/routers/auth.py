@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends
 from ..database import get_pool
 from ..services.security import hash_password, verify_password, create_access_token
-from ..models.user import UserRegister, UserLogin, UserPublic
+from ..models.user import UserRegister, UserLogin, UserPublic, CurrentUserPublic
 from ..middleware.rbac import require_tier
 from ..middleware.auth import get_current_user, CurrentUser
 from fastapi import APIRouter, HTTPException, Depends, Response
@@ -63,7 +63,7 @@ async def register(data: UserRegister):
 
 
 
-@router.get("/me")
+@router.get("/me", response_model=CurrentUserPublic)
 async def me(current_user: CurrentUser = Depends(get_current_user)):
     return {"user_id": current_user.id, "tier": current_user.tier}
 

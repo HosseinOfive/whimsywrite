@@ -17,7 +17,7 @@ from uuid import UUID
 from gateway.services.locks import LockBusy, redis_lock
 from gateway.metrics import LOCK_TURN, TURN_OUTCOMES, TURNS_SUBMITTED
 from gateway.middleware.rbac import tier_allows
-from gateway.models.game import GameCreate, TurnSubmit, GameSummary, GameDetail, GameCreated
+from gateway.models.game import GameCreate, TurnSubmit, GameSummary, GameDetail, GameCreated, TurnResult
 # Must exceed the worst-case pipeline time. If a turn ever runs longer, the lock
 # expires and a duplicate may start, and the UNIQUE constraint still protects the data.
 TURN_LOCK_TTL_SECONDS = 120
@@ -207,7 +207,7 @@ def _conflict(message: str, turn_count: int, result: str) -> HTTPException:
     return HTTPException(status_code=409, detail={"error": message, "turn_count": turn_count})
 
 
-@router.post("/{game_id}/turn")
+@router.post("/{game_id}/turn", response_model=TurnResult)
 async def submit_turn(
     game_id: UUID,
     payload: TurnSubmit,

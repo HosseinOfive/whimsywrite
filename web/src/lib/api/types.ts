@@ -9,3 +9,5 @@ export type GameSummary = S["GameSummary"];
 export type GameCreated = S["GameCreated"];
 export type TurnEntry = S["TurnEntry"];
 export type Genre = S["Genre"];
+export type TurnResult = S["TurnResult"];
+export type CurrentUserPublic = S["CurrentUserPublic"];

@@ -259,6 +259,18 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * CurrentUserPublic
+         * @description What GET /auth/me returns. Deliberately NOT UserPublic: /me answers from the
+         *     JWT's claims, which carry no email, and widening it would mean a DB read on a
+         *     route whose whole job is to be cheap.
+         */
+        CurrentUserPublic: {
+            /** User Id */
+            user_id: string;
+            /** Tier */
+            tier: string;
+        };
         /** GameCreate */
         GameCreate: {
             /** Genre Id */
@@ -368,6 +380,27 @@ export interface components {
             user_choice: string | null;
             /** Story Segment */
             story_segment: string;
+        };
+        /**
+         * TurnResult
+         * @description One turn's outcome, from a live run or a replay. _turn_response builds both
+         *     through the same shape on purpose: a client must not be able to tell which it got.
+         */
+        TurnResult: {
+            /** Turn Id */
+            turn_id: string;
+            /** Story Segment */
+            story_segment: string;
+            /** Choices */
+            choices: string[];
+            /** Progress */
+            progress: number;
+            /** Should End */
+            should_end: boolean;
+            /** Ending Type */
+            ending_type: string | null;
+            /** Ending Summary */
+            ending_summary: string | null;
         };
         /** TurnSubmit */
         TurnSubmit: {
@@ -522,7 +555,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CurrentUserPublic"];
                 };
             };
         };
@@ -723,7 +756,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TurnResult"];
                 };
             };
             /** @description Validation Error */
