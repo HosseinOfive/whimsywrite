@@ -8,7 +8,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from openai import AsyncOpenAI
 from pydantic import BaseModel
-from metrics import record_usage
+from metrics import PROGRESS_CLAMPED, record_usage
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from starlette.requests import Request
 from starlette.responses import Response
@@ -101,6 +101,23 @@ Rules:
 - progress_delta: an integer between {PROGRESS_MIN} and {PROGRESS_MAX} for how far this beat moves the story toward its end."""
 
 
+def clamp_progress_delta(delta: int) -> int:
+    """Hold the model to the range the prompt asked for.
+
+    Structured outputs guarantee progress_delta is an int, not that it is
+    sensible. Observed in practice: gpt-4o returned 0 on a turn with no
+    retrieved lore, which would stall the story permanently because
+    progress_100 then becomes unreachable and only turn_limit can ever fire.
+    """
+    if delta < PROGRESS_MIN:
+        PROGRESS_CLAMPED.labels("low").inc()
+        return PROGRESS_MIN
+    if delta > PROGRESS_MAX:
+        PROGRESS_CLAMPED.labels("high").inc()
+        return PROGRESS_MAX
+    return delta
+
+
 @mcp.tool()
 async def generate_story(
     genre: str,
@@ -137,7 +154,9 @@ async def generate_story(
         response_format=StoryOutput,
     )
     record_usage("generate_story", "gpt-4o", completion.usage, user_tier)
-    return take_parsed(completion, "generate_story")
+    story = take_parsed(completion, "generate_story")
+    story.progress_delta = clamp_progress_delta(story.progress_delta)
+    return story
 
 
 # --- extract_memory ---

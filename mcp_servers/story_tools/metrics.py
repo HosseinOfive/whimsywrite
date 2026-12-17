@@ -22,6 +22,20 @@ PRICES = {
     "text-embedding-3-small": (0.02, 0.0),
 }
 
+# A model that ignores the prompt's progress range is a correctness problem, not
+# just a cosmetic one: a delta of 0 makes progress_100 unreachable and stalls the
+# story forever. Clamping without counting would hide that, so count it.
+PROGRESS_CLAMPED = Counter(
+    "sf2_progress_delta_clamped_total",
+    "Model-returned progress_delta that fell outside the prompted range",
+    ["direction"],
+)
+
+CLAMP_DIRECTIONS = ("low", "high")
+
+for _d in CLAMP_DIRECTIONS:
+    PROGRESS_CLAMPED.labels(_d)
+
 # "unknown" is the fallback for callers that send no tier (e.g. lore uploads).
 TIERS = ("free", "premium", "admin", "unknown")
 KINDS = ("prompt", "completion")

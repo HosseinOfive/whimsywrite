@@ -18,8 +18,14 @@ EndingType = Literal["progress_100", "turn_limit"]
 # (clearer than the spec's magic number 999).
 MAX_TURNS: dict[str, int | None] = {"free": 10, "premium": None, "admin": None}
 
-# Sanity cap on a single beat. Structured outputs guarantee progress_delta is an
-# int, not that it's sensible; a model saying +80 shouldn't end a story in one turn.
+# Sanity bounds on a single beat. Structured outputs guarantee progress_delta is
+# an int, not that it's sensible; a model saying +80 shouldn't end a story in one
+# turn, and one saying 0 would stall it forever (progress_100 unreachable).
+# story-tools clamps first, at the point that prompted for the range; this is the
+# independent check at our own trust boundary, since the number reaches us over
+# A2A from another service. Both constants MUST mirror story-tools'
+# PROGRESS_MIN/PROGRESS_MAX -- a known duplication across the service boundary.
+MIN_DELTA = 12
 MAX_DELTA = 25
 
 
@@ -52,7 +58,7 @@ def _result(r, tool: str):
 
 def decide(req: EndingInput) -> tuple[int, EndingType | None]:
     """Pure policy: no I/O, so it's trivially testable and can never fail on a network."""
-    delta = min(max(req.progress_delta, 0), MAX_DELTA)
+    delta = min(max(req.progress_delta, MIN_DELTA), MAX_DELTA)
     progress = min(req.progress + delta, 100)
     if progress >= 100:
         return progress, "progress_100"
