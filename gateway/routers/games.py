@@ -16,7 +16,7 @@ from gateway.orchestrator.graph import story_graph
 from uuid import UUID
 from gateway.services.locks import LockBusy, redis_lock
 from gateway.metrics import LOCK_TURN, TURN_OUTCOMES, TURNS_SUBMITTED
-
+from gateway.middleware.rbac import tier_allows
 # Must exceed the worst-case pipeline time. If a turn ever runs longer, the lock
 # expires and a duplicate may start, and the UNIQUE constraint still protects the data.
 TURN_LOCK_TTL_SECONDS = 120
@@ -39,12 +39,26 @@ async def create_game(
 ):
     """
     Create a new story session for the logged-in user.
-    Enforces the per-tier concurrent active-game limit, then creates
-    BOTH the game row and its companion agent_states row in one transaction.
+    Checks the genre exists and the user's tier may play it, then enforces the
+    per-tier concurrent active-game limit, then creates BOTH the game row and
+    its companion agent_states row in one transaction.
     """
     pool = get_pool()
 
     async with pool.acquire() as conn:
+        # --- Validate the genre first: "you can't pick this at all" is more
+        # fundamental than "finish a game first", so it's the error the user should see ---
+        genre = await conn.fetchrow(
+            "SELECT id, name, tier_required FROM genres WHERE id = $1", payload.genre_id
+        )
+        if not genre:
+            raise HTTPException(status_code=404, detail="Genre not found.")
+        if not tier_allows(current_user.tier, genre["tier_required"]):
+            raise HTTPException(
+                status_code=403,
+                detail=f"The {genre['name']} genre requires the {genre['tier_required']} tier.",
+            )
+
         # --- Enforce concurrent-game limit ---
         limit = CONCURRENT_GAME_LIMIT.get(current_user.tier, 1)
         active_count = await conn.fetchval(
@@ -58,12 +72,7 @@ async def create_game(
                        f"Finish or end one before starting another.",
             )
 
-        # --- Validate the genre exists ---
-        genre = await conn.fetchrow(
-            "SELECT id, name FROM genres WHERE id = $1", payload.genre_id
-        )
-        if not genre:
-            raise HTTPException(status_code=404, detail="Genre not found.")
+        # --- Create game + agent_states together, atomically ---
 
         # --- Create game + agent_states together, atomically ---
         # If the second insert fails, the transaction rolls back the first.
