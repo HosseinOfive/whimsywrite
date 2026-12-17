@@ -9,3 +9,6 @@ scrape_configs:
   - job_name: story-tools
     static_configs:
       - targets: ["story-tools:9001"]
+  - job_name: knowledge-tools
+    static_configs:
+      - targets: ["knowledge-tools:9002"]

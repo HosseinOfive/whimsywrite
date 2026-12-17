@@ -2,3 +2,4 @@ mcp==2.3.0
 pinecone==10.3.0
 openai==2.43.0
 python-dotenv==1.2.4
+prometheus-client==0.27.0

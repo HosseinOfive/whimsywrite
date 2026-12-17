@@ -15,12 +15,14 @@ LLM_COST_USD = Counter(
 PRICES = {
     "gpt-4o": (2.50, 10.00),
     "gpt-4o-mini": (0.15, 0.60),
+    "text-embedding-3-small": (0.02, 0.0),
 }
 
 def record_usage(tool: str, model: str, usage) -> None:
     if usage is None:
         return
-    p, c = usage.prompt_tokens, usage.completion_tokens
+    p = usage.prompt_tokens
+    c = getattr(usage, "completion_tokens", 0) or 0    
     LLM_TOKENS.labels(tool, model, "prompt").inc(p)
     LLM_TOKENS.labels(tool, model, "completion").inc(c)
     if model in PRICES:

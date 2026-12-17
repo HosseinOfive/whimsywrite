@@ -17,6 +17,11 @@ from pinecone import AsyncPinecone
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from pydantic import BaseModel
+from metrics import record_usage
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+from starlette.requests import Request
+from starlette.responses import Response
+
 
 EMBED_MODEL = "text-embedding-3-small"  # 1536 dims; must match the index
 MIN_SCORE = 0.25  # measured for EMBED_MODEL (scripts/test_search.py); re-measure if the model changes
@@ -74,6 +79,7 @@ class PineconeLoreStore:
 
     async def _embed(self, text: str) -> list[float]:
         response = await self._openai.embeddings.create(model=EMBED_MODEL, input=text)
+        record_usage("embed_text", EMBED_MODEL, response.usage)
         return response.data[0].embedding
 
     async def search(self, query: str, genre: str, allowed_tiers: list[str], top_k: int) -> list[str]:
@@ -161,6 +167,9 @@ async def upload_lore(
     await store.add(LoreChunk(text=text, genre=genre, document=document_name, tier_required=tier_required))
     return True
 
+@mcp.custom_route("/metrics", methods=["GET"])
+async def metrics(request: Request) -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 if __name__ == "__main__":
     mcp.run(
