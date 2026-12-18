@@ -8,7 +8,8 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from openai import AsyncOpenAI
 from pydantic import BaseModel
-from metrics import PROGRESS_CLAMPED, record_usage
+from fake import FAKE_LLM, fake_ending, fake_memory, fake_story
+from metrics import FAKE_LLM_CALLS, PROGRESS_CLAMPED, record_usage
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from starlette.requests import Request
 from starlette.responses import Response
@@ -31,7 +32,9 @@ mcp = MCPServer("story-tools")
 
 # One client per process, created once and reused.
 # Reads OPENAI_API_KEY from the environment; fails loudly at startup if missing.
-client = AsyncOpenAI()
+# Under FAKE_LLM there is no key to find and no call to make, so it is never
+# constructed: the end-to-end stack must come up without any OpenAI credential.
+client = None if FAKE_LLM else AsyncOpenAI()
 
 
 # --- Contracts. With structured outputs these models ARE the response schema
@@ -136,6 +139,10 @@ async def generate_story(
     user_tier is injected by server code from the JWT for cost attribution only;
     it never reaches the model and the model can never set it.
     """
+    if FAKE_LLM:
+        FAKE_LLM_CALLS.labels("generate_story").inc()
+        return StoryOutput(**fake_story(user_choice, progress, PROGRESS_MAX))
+
     if user_choice:
         user_msg = (
             f"The user chose: {user_choice}. "
@@ -195,6 +202,10 @@ async def extract_memory(
     user_tier is injected by server code from the JWT for cost attribution only;
     it never reaches the model and the model can never set it.
     """
+    if FAKE_LLM:
+        FAKE_LLM_CALLS.labels("extract_memory").inc()
+        return MemoryUpdate(**fake_memory(turn_number))
+
     existing_cast = [c.model_dump() for c in characters]
     user_msg = (
         f"Existing facts: {json.dumps(existing_facts)}\n"
@@ -261,6 +272,10 @@ async def generate_ending(
     """
     if not history:
         raise ToolError("generate_ending: history is empty")
+
+    if FAKE_LLM:
+        FAKE_LLM_CALLS.labels("generate_ending").inc()
+        return EndingOutput(**fake_ending(ending_type))
 
     story_so_far = "\n\n".join(
         f"Turn {t.turn_number}"

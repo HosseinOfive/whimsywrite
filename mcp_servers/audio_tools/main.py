@@ -16,7 +16,8 @@ import secrets
 
 from redis.exceptions import RedisError
 
-from metrics import AUDIO_REQUESTS, REDIS_FAIL_OPEN, TTS_MODEL, record_tts
+from fake import FAKE_LLM, fake_speech_bytes
+from metrics import AUDIO_REQUESTS, FAKE_TTS_CALLS, REDIS_FAIL_OPEN, TTS_MODEL, record_tts
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from starlette.requests import Request
 from starlette.responses import Response
@@ -38,7 +39,8 @@ return 0
 AUDIO_DIR = Path(os.getenv("AUDIO_DIR", "/audio"))
 CACHE_TTL_SECONDS = 24 * 60 * 60
 
-client = AsyncOpenAI()
+# Never constructed under FAKE_LLM: the stack must start with no OpenAI key.
+client = None if FAKE_LLM else AsyncOpenAI()
 
 NARRATOR_STYLE = {
     "horror": "Narrate slowly and quietly, with mounting dread.",
@@ -149,17 +151,22 @@ async def generate_narration(
         if not path.exists():
             result = "generated"
             logger.info("TTS generate %s", turn_id)
-            speech = await client.audio.speech.create(
-                model=TTS_MODEL,
-                voice="onyx",
-                input=text,
-                instructions=NARRATOR_STYLE.get(genre, "Narrate clearly and expressively."),
-            )
-            # Billed the moment the call returned, so record before the write.
-            record_tts(TTS_MODEL, text, user_tier)
+            if FAKE_LLM:
+                FAKE_TTS_CALLS.labels("generate_narration").inc()
+                audio = fake_speech_bytes()
+            else:
+                speech = await client.audio.speech.create(
+                    model=TTS_MODEL,
+                    voice="onyx",
+                    input=text,
+                    instructions=NARRATOR_STYLE.get(genre, "Narrate clearly and expressively."),
+                )
+                # Billed the moment the call returned, so record before the write.
+                record_tts(TTS_MODEL, text, user_tier)
+                audio = speech.content
             # Atomic write: readers see no file or the whole file, never a partial mp3.
             tmp = AUDIO_DIR / f"{turn_id}.{token}.tmp"
-            tmp.write_bytes(speech.content)
+            tmp.write_bytes(audio)
             tmp.replace(path)
         await _index(cache, key, path)
         AUDIO_REQUESTS.labels(result).inc()

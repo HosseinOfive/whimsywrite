@@ -33,6 +33,16 @@ PROGRESS_CLAMPED = Counter(
 
 CLAMP_DIRECTIONS = ("low", "high")
 
+# Faked calls are counted here and NOWHERE else: they add no tokens and no cost,
+# so sf2_llm_cost_usd_total stays a record of real spend by construction. That is
+# stronger than labelling the cost series "fake", which would still put test runs
+# in the same metric as money and rely on every query remembering to filter.
+FAKE_LLM_CALLS = Counter(
+    "sf2_fake_llm_calls_total",
+    "Tool calls answered from canned data instead of OpenAI (end-to-end runs)",
+    ["tool"],
+)
+
 for _d in CLAMP_DIRECTIONS:
     PROGRESS_CLAMPED.labels(_d)
 
@@ -58,6 +68,7 @@ def normalize_tier(value) -> str:
 # Pre-create every combination so the series exist at 0; otherwise rate()
 # returns nothing and the ratio panels break until the first event.
 for _tool, _model in TOOL_MODELS:
+    FAKE_LLM_CALLS.labels(_tool)
     for _tier in TIERS:
         LLM_COST_USD.labels(_tool, _model, _tier)
         for _kind in KINDS:

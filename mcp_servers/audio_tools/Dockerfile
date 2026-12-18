@@ -8,7 +8,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py metrics.py ./
+COPY main.py metrics.py fake.py ./
 
 
 ENV MCP_HOST=0.0.0.0 \

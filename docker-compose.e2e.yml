@@ -1,0 +1,38 @@
+# The end-to-end stack: the same services, with the three that would otherwise
+# call OpenAI answering from canned data instead.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.e2e.yml up -d --build
+#
+# Kept as an override rather than a flag inside docker-compose.yml so the default
+# `docker compose up` can never accidentally serve fiction nobody wrote. Faking
+# is opt-in at the orchestration layer as well as in the code.
+#
+# Everything NOT listed here is deliberately absent: the gateway, the four A2A
+# agents, Postgres, Redis, Prometheus and Grafana all run exactly as they
+# normally do. The fake is three tool servers deep, and nothing above it knows.
+#
+# Each credential below is blanked rather than omitted. Compose merges
+# `environment` by key, so leaving one out would inherit the real value from
+# docker-compose.yml and prove nothing; setting it empty means any code path
+# that still tried to reach OpenAI or Pinecone would fail loudly at startup.
+# The suite passing is therefore evidence that it never tries.
+services:
+  story-tools:
+    environment:
+      - APP_ENV=test
+      - FAKE_LLM=1
+      - OPENAI_API_KEY=
+
+  knowledge-tools:
+    environment:
+      - APP_ENV=test
+      - FAKE_LLM=1
+      - OPENAI_API_KEY=
+      - PINECONE_API_KEY=
+      - PINECONE_HOST=
+
+  audio-tools:
+    environment:
+      - APP_ENV=test
+      - FAKE_LLM=1
+      - OPENAI_API_KEY=

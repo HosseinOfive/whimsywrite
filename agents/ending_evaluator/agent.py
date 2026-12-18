@@ -14,9 +14,28 @@ logger = logging.getLogger("ending_evaluator")
 Tier = Literal["free", "premium", "admin"]
 EndingType = Literal["progress_100", "turn_limit"]
 
+APP_ENV = os.getenv("APP_ENV", "development")
+
 # Ending policy lives with the agent that owns endings. None = no limit
 # (clearer than the spec's magic number 999).
-MAX_TURNS: dict[str, int | None] = {"free": 10, "premium": None, "admin": None}
+#
+# MAX_TURNS_FREE exists for one thing: the @live end-to-end smoke test, which
+# pays OpenAI for real turns and needs turn_limit to fire after two of them
+# instead of ten. It refuses to load in production rather than silently cutting
+# every free player's story short -- a limit is a product decision, and an env
+# var is not where product decisions should be able to hide.
+_free_limit_override = os.getenv("MAX_TURNS_FREE")
+if _free_limit_override and APP_ENV == "production":
+    raise RuntimeError(
+        "MAX_TURNS_FREE is set with APP_ENV=production. The override exists for "
+        "the end-to-end suite; refusing to start."
+    )
+
+MAX_TURNS: dict[str, int | None] = {
+    "free": int(_free_limit_override) if _free_limit_override else 10,
+    "premium": None,
+    "admin": None,
+}
 
 # Sanity bounds on a single beat. Structured outputs guarantee progress_delta is
 # an int, not that it's sensible; a model saying +80 shouldn't end a story in one

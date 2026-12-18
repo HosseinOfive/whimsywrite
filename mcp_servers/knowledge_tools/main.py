@@ -17,6 +17,7 @@ from pinecone import AsyncPinecone
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from pydantic import BaseModel
+from fake import FAKE_LLM, FakeLoreStore
 from metrics import record_usage
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from starlette.requests import Request
@@ -129,6 +130,12 @@ class AppContext:
 
 @asynccontextmanager
 async def lifespan(server) -> AsyncIterator[AppContext]:
+    # The fake short-circuits before any credential is read, so the end-to-end
+    # stack starts with no OpenAI key and no Pinecone index.
+    if FAKE_LLM:
+        yield AppContext(store=FakeLoreStore())
+        return
+
     openai_client = AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"])   # fail closed
     pc = AsyncPinecone(api_key=os.environ["PINECONE_API_KEY"])
     try:

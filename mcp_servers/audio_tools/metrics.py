@@ -32,6 +32,15 @@ AUDIO_REQUESTS = Counter(
 )
 
 # Same metric name as the gateway's, so panels aggregate across services.
+# Faked narration is counted here and nowhere else: no TTS_CALLS, no TTS_CHARS,
+# no TTS_COST_EST. The spend metrics stay a record of real spend by construction.
+FAKE_TTS_CALLS = Counter(
+    "sf2_fake_llm_calls_total",
+    "Narration served from canned audio instead of OpenAI (end-to-end runs)",
+    ["tool"],
+)
+FAKE_TTS_CALLS.labels("generate_narration")
+
 REDIS_FAIL_OPEN = Counter(
     "sf2_redis_fail_open_total",
     "Times Redis was unavailable and we continued without it",
