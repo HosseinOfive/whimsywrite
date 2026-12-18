@@ -109,7 +109,8 @@
           "range": true,
           "refId": "B"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 2,
@@ -173,7 +174,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 3,
@@ -239,7 +241,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 4,
@@ -305,7 +308,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 5,
@@ -369,7 +373,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 6,
@@ -473,7 +478,8 @@
           "range": true,
           "refId": "B"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 7,
@@ -567,7 +573,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 8,
@@ -673,7 +680,8 @@
           "range": true,
           "refId": "B"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 9,
@@ -765,7 +773,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 10,
@@ -857,7 +866,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 11,
@@ -961,7 +971,8 @@
           "range": true,
           "refId": "B"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 12,
@@ -1053,7 +1064,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 13,
@@ -1145,7 +1157,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     },
     {
       "id": 14,
@@ -1237,7 +1250,8 @@
           "range": true,
           "refId": "A"
         }
-      ]
+      ],
+      "transparent": true
     }
   ],
   "preload": false,

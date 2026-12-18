@@ -195,6 +195,15 @@ services:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
       - GF_AUTH_ANONYMOUS_ORG_NAME=Main Org.
+      # Grafana Live is a WebSocket at /api/live/ws, and the admin proxy is
+      # HTTP-only (api_route with GET/POST/HEAD/OPTIONS), so the upgrade has
+      # nowhere to land and Starlette refuses it with 403. The frontend then
+      # retries for as long as the tab is open: 201 failed upgrades over 18
+      # hours, in the logs. Nothing here needs Live -- the dashboard polls on a
+      # 10s refresh -- so turn it off at the source rather than proxying
+      # WebSockets to serve a feature we do not use.
+      # defaults.ini, [live]: "0 disables Live".
+      - GF_LIVE_MAX_CONNECTIONS=0
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro

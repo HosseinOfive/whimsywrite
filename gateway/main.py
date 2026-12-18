@@ -88,8 +88,16 @@ app.include_router(narration.router, prefix="/narrate", tags=["narration"])
 # whichever was registered first, which is a miserable thing to debug.
 #
 # /metrics is excluded so scrapes do not inflate the request counts they report.
+# ^/admin/grafana is excluded for the same reason one level up: the proxied
+# dashboard is dozens of asset and /api/ds/query requests per page, repeating on
+# its 10s refresh, and counting them would mean watching the dashboard changed
+# the dashboard. Observing a system should not be most of its measured traffic.
+# excluded_handlers are regexes matched with .search() against the TEMPLATED
+# handler ("/admin/grafana/{path}"), so this anchors rather than matching loosely.
 # Unmatched paths collapse to handler="none" (should_group_untemplated, default),
 # so URL probing cannot mint one series per bogus path. Status codes group to
 # 2xx/4xx/5xx; the interesting exact codes already have richer counters of their
 # own (sf2_turn_outcomes_total splits the 409s by cause).
-Instrumentator(excluded_handlers=["/metrics"]).instrument(app, metric_namespace="sf2")
+Instrumentator(
+    excluded_handlers=["/metrics", "^/admin/grafana"],
+).instrument(app, metric_namespace="sf2")
