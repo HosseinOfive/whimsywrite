@@ -17,6 +17,11 @@ services:
   story-tools:
     build: ./mcp_servers/story_tools
     environment:
+      # APP_ENV must REACH the container or the import-time guard below is
+      # decoration: it compares against "production", and an undeclared var
+      # defaults to "development" inside the image, so the guard could never
+      # fire no matter how the stack was deployed.
+      - APP_ENV=${APP_ENV:-development}
       - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
     ports:
@@ -36,6 +41,8 @@ services:
     ports:
       - "9002:9002"
     environment:
+      # Arms the FAKE_LLM guard; see story-tools.
+      - APP_ENV=${APP_ENV:-development}
       - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - PINECONE_API_KEY=${PINECONE_API_KEY}
@@ -92,6 +99,8 @@ services:
   audio-tools:
     build: ./mcp_servers/audio_tools
     environment:
+      # Arms the FAKE_LLM guard; see story-tools.
+      - APP_ENV=${APP_ENV:-development}
       - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
@@ -106,6 +115,12 @@ services:
     ports:
       - "8004:8004"
     environment:
+      # Arms the MAX_TURNS_FREE guard; see story-tools.
+      - APP_ENV=${APP_ENV:-development}
+      # The @live smoke test's turn-limit override. Declared here (empty
+      # when unset) because `MAX_TURNS_FREE=2 docker compose up` sets it
+      # for the compose CLI, NOT inside the container.
+      - MAX_TURNS_FREE=${MAX_TURNS_FREE:-}
       - STORY_TOOLS_URL=http://story-tools:9001/mcp
       - CHARACTER_TOOLS_URL=http://character-tools:9003/mcp
       - A2A_PUBLIC_URL=http://ending-evaluator:8004
