@@ -14,7 +14,13 @@ logger = logging.getLogger("ending_evaluator")
 Tier = Literal["free", "premium", "admin"]
 EndingType = Literal["progress_100", "turn_limit"]
 
-APP_ENV = os.getenv("APP_ENV", "development")
+# Fail CLOSED, for the same reason as the tool servers' FAKE_LLM guard: a host
+# that never sets APP_ENV (Elastic Beanstalk, a half-finished task definition)
+# must not be the one place the override slips through. Only an environment that
+# names itself development or test may shorten a free player's story.
+_OVERRIDE_IS_ALLOWED_IN = frozenset({"development", "test"})
+
+APP_ENV = os.getenv("APP_ENV", "")
 
 # Ending policy lives with the agent that owns endings. None = no limit
 # (clearer than the spec's magic number 999).
@@ -25,10 +31,11 @@ APP_ENV = os.getenv("APP_ENV", "development")
 # every free player's story short -- a limit is a product decision, and an env
 # var is not where product decisions should be able to hide.
 _free_limit_override = os.getenv("MAX_TURNS_FREE")
-if _free_limit_override and APP_ENV == "production":
+if _free_limit_override and APP_ENV not in _OVERRIDE_IS_ALLOWED_IN:
     raise RuntimeError(
-        "MAX_TURNS_FREE is set with APP_ENV=production. The override exists for "
-        "the end-to-end suite; refusing to start."
+        f"MAX_TURNS_FREE is set with APP_ENV={APP_ENV or '<unset>'}. The "
+        f"override exists for the end-to-end suite and loads only when APP_ENV "
+        f"is one of {sorted(_OVERRIDE_IS_ALLOWED_IN)}; refusing to start."
     )
 
 MAX_TURNS: dict[str, int | None] = {

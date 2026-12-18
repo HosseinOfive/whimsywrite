@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Exercise the fail-closed guards by actually booting the images.
+#
+# The guards are import-time, so the only honest test is to start the container
+# and see whether it refuses. Asserting on the source, or on a unit-tested
+# helper, would not have caught the bug this script exists because of: the
+# guards were correct Python that protected nothing, because the variable they
+# compared was never passed to the container at all.
+#
+# The discriminator is the guard's own "refusing to start" message, not merely
+# "did the process die" -- a container can fail to boot for a dozen unrelated
+# reasons, and a test that counts those as a pass is worse than no test.
+#
+#   ./scripts/check_fake_guards.sh
+#
+# Requires the images to exist: docker compose build
+set -uo pipefail
+
+PASS=0
+FAIL=0
+BOOT_TIMEOUT=25
+
+# A key so the real client can be constructed in the no-fake cases. It is never
+# used to call anything: the container is killed as soon as it boots.
+DUMMY_KEY="sk-not-a-real-key-guard-test"
+
+# run_case <expect:refuse|allow> <image> <label> [-e VAR=VAL ...]
+run_case() {
+  local expect="$1" image="$2" label="$3"
+  shift 3
+
+  local out
+  out="$(timeout "${BOOT_TIMEOUT}" docker run --rm \
+      -e "OPENAI_API_KEY=${DUMMY_KEY}" \
+      "$@" "${image}" 2>&1)" || true
+
+  local refused="no"
+  if grep -q "refusing to start" <<<"${out}"; then refused="yes"; fi
+
+  local want="no"
+  if [[ "${expect}" == "refuse" ]]; then want="yes"; fi
+
+  if [[ "${refused}" == "${want}" ]]; then
+    printf '  \033[32mPASS\033[0m  %-58s (%s)\n' "${label}" "${expect}"
+    PASS=$((PASS + 1))
+  else
+    printf '  \033[31mFAIL\033[0m  %-58s (wanted %s)\n' "${label}" "${expect}"
+    printf '        last lines:\n'
+    tail -4 <<<"${out}" | sed 's/^/        | /'
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+echo
+echo "FAKE_LLM guard - the three MCP tool servers"
+echo "--------------------------------------------------------------------------------"
+for svc in story knowledge audio; do
+  img="sf2_prototype-${svc}-tools"
+  echo "${svc}-tools:"
+
+  # The case this script was added for: a host that simply never sets APP_ENV.
+  # Elastic Beanstalk, a fresh ECS task definition, an unfinished k8s manifest.
+  run_case refuse "${img}" "FAKE_LLM=1, APP_ENV unset"            -e FAKE_LLM=1
+  run_case refuse "${img}" "FAKE_LLM=1, APP_ENV=production"       -e FAKE_LLM=1 -e APP_ENV=production
+  run_case refuse "${img}" "FAKE_LLM=1, APP_ENV=staging"          -e FAKE_LLM=1 -e APP_ENV=staging
+  run_case refuse "${img}" "FAKE_LLM=1, APP_ENV='' (empty)"       -e FAKE_LLM=1 -e APP_ENV=
+  run_case refuse "${img}" "FAKE_LLM=1, APP_ENV=Development"      -e FAKE_LLM=1 -e APP_ENV=Development
+
+  run_case allow  "${img}" "FAKE_LLM=1, APP_ENV=test"             -e FAKE_LLM=1 -e APP_ENV=test
+  run_case allow  "${img}" "FAKE_LLM=1, APP_ENV=development"      -e FAKE_LLM=1 -e APP_ENV=development
+
+  # Fail-closed must not make a normal deploy fail. No fake asked for, no
+  # APP_ENV set: the guard has no opinion and the server boots.
+  run_case allow  "${img}" "no FAKE_LLM, APP_ENV unset"
+  run_case allow  "${img}" "no FAKE_LLM, APP_ENV=production"      -e APP_ENV=production
+done
+
+echo
+echo "MAX_TURNS_FREE guard - ending-evaluator"
+echo "--------------------------------------------------------------------------------"
+img="sf2_prototype-ending-evaluator"
+run_case refuse "${img}" "MAX_TURNS_FREE=2, APP_ENV unset"        -e MAX_TURNS_FREE=2
+run_case refuse "${img}" "MAX_TURNS_FREE=2, APP_ENV=production"   -e MAX_TURNS_FREE=2 -e APP_ENV=production
+run_case refuse "${img}" "MAX_TURNS_FREE=2, APP_ENV=staging"      -e MAX_TURNS_FREE=2 -e APP_ENV=staging
+run_case allow  "${img}" "MAX_TURNS_FREE=2, APP_ENV=test"         -e MAX_TURNS_FREE=2 -e APP_ENV=test
+run_case allow  "${img}" "no MAX_TURNS_FREE, APP_ENV unset"
+run_case allow  "${img}" "no MAX_TURNS_FREE, APP_ENV=production"  -e APP_ENV=production
+
+echo
+echo "--------------------------------------------------------------------------------"
+printf '  %d passed, %d failed\n\n' "${PASS}" "${FAIL}"
+[[ "${FAIL}" -eq 0 ]]

@@ -12,13 +12,25 @@ credentials at all, which is what makes the suite runnable on a fresh clone.
 """
 import os
 
-APP_ENV = os.getenv("APP_ENV", "development")
+# Fail CLOSED. The guard below allows the fake only in environments that have
+# named themselves as non-production; anything else -- a typo, an unknown value,
+# or no APP_ENV at all -- counts as production.
+#
+# The earlier version asked `APP_ENV == "production"`, which meant any host that
+# simply never set the variable (Elastic Beanstalk, a fresh ECS task definition,
+# a Kubernetes manifest nobody finished) sailed past it. A guard whose protection
+# depends on a deployment remembering to opt IN to being guarded protects the
+# deployments that were never at risk.
+_FAKE_IS_ALLOWED_IN = frozenset({"development", "test"})
+
+APP_ENV = os.getenv("APP_ENV", "")
 FAKE_LLM = os.getenv("FAKE_LLM") == "1"
 
-if FAKE_LLM and APP_ENV == "production":
+if FAKE_LLM and APP_ENV not in _FAKE_IS_ALLOWED_IN:
     raise RuntimeError(
-        "FAKE_LLM is set with APP_ENV=production. The fake exists for the "
-        "end-to-end suite; refusing to start."
+        f"FAKE_LLM is set with APP_ENV={APP_ENV or '<unset>'}. The fake exists "
+        f"for the end-to-end suite and runs only when APP_ENV is one of "
+        f"{sorted(_FAKE_IS_ALLOWED_IN)}; refusing to start."
     )
 
 
