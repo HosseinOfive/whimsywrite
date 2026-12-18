@@ -88,7 +88,7 @@ Scale: 16px root, about 1.2 ratio. The story is the largest thing on the page.
 | `--text-story` | 20 / 32px (Literata, `opsz` 20) | Story segments |
 | `--text-body` | 16 / 24px | UI copy |
 | `--text-meta` | 13 / 20px (Plex, tabular) | Turn number, progress, timestamps |
-| `--text-rubric` | 13px, small caps, `0.08em` tracking | Section headings, labels |
+| `--text-rubric` | 0.8em, uppercase, `0.1em` tracking | Section headings, labels |
 | `--text-margin` | 14 / 21px, Literata italic | Marginalia, stage notes |
 | `--text-title` | 28 / 36px | The page's single `h1` (the story title on the story page). Section headings below it are rubrics, never larger serif. |
 
