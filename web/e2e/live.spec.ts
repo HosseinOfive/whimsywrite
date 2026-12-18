@@ -1,5 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { choices, endingLink, freshUser, register, segments, startStory } from "./fixtures";
+import {
+  choices,
+  endingLink,
+  freshUser,
+  register,
+  settledTranscript,
+  startStory,
+} from "./fixtures";
 
 /**
  * The one test that spends money. Run it on purpose:
@@ -33,7 +40,10 @@ test("@live a real story reaches a turn_limit ending", async ({ page }) => {
   await expect(choices(page)).toHaveCount(0);
 
   // Real prose, not a stub: two distinct segments of a sensible length.
-  const texts = await segments(page).allInnerTexts();
+  // settledTranscript, not a raw read: the closing segment is still being
+  // revealed at 60 chars/s when the ending ceremony appears, so reading it
+  // immediately measures the animation rather than what the model wrote.
+  const texts = await settledTranscript(page);
   expect(texts).toHaveLength(2);
   for (const t of texts) expect(t.length).toBeGreaterThan(120);
   expect(texts[0]).not.toEqual(texts[1]);
