@@ -10,8 +10,9 @@ export const metadata: Metadata = { title: "Workshop" };
 
 // The iframe's src, written once. The path is the browser's: Next rewrites /api
 // to the gateway, which proxies to Grafana behind require_tier("admin").
-// kiosk strips Grafana's own chrome, leaving the panels.
-const GRAFANA_SRC = "/api/admin/grafana/d/sf2-overview?kiosk";
+// kiosk strips Grafana's own chrome, leaving the panels, and theme=light keeps
+// them on paper instead of dropping a dark slab into the middle of the page.
+const GRAFANA_SRC = "/api/admin/grafana/d/sf2-overview?kiosk&theme=light";
 
 export default async function AdminPage() {
   const me = await getCurrentUser("/admin");
@@ -45,7 +46,7 @@ export default async function AdminPage() {
       </p>
 
       <section className="mt-12 max-w-2xl">
-        <h2 className="border-b border-rule pb-2 font-serif text-story">Lore</h2>
+        <h2 className="rubric border-b border-rule pb-2">Lore</h2>
         <p className="mt-2 max-w-[66ch] text-body text-ink-soft">
           Passages are embedded and stored per genre. The world-builder retrieves them while a
           turn is written, so what is filed here shows up inside stories.
@@ -54,7 +55,7 @@ export default async function AdminPage() {
       </section>
 
       <section className="mt-16">
-        <h2 className="border-b border-rule pb-2 font-serif text-story">Machinery</h2>
+        <h2 className="rubric border-b border-rule pb-2">Machinery</h2>
         <p className="mt-2 max-w-[66ch] text-body text-ink-soft">
           Live from Prometheus. Grafana is not reachable on its own address from here: this frame
           is served through the gateway, which admits administrators only.
@@ -65,7 +66,7 @@ export default async function AdminPage() {
         <iframe
           src={GRAFANA_SRC}
           title="StoryForge metrics"
-          className="mt-6 h-[80vh] w-full border border-rule bg-paper-2"
+          className="mt-6 h-[80vh] w-full border border-rule bg-paper"
         />
       </section>
     </main>
