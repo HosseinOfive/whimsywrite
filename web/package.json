@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "api:types": "openapi-typescript http://localhost:8000/openapi.json -o src/lib/api/schema.d.ts"
+    "api:types": "openapi-typescript http://localhost:8000/openapi.json -o src/lib/api/schema.d.ts",
+    "e2e": "playwright test --project=e2e",
+    "e2e:live": "playwright test --project=live",
+    "e2e:ui": "playwright test --project=e2e --ui"
   },
   "dependencies": {
     "motion": "^15.0.3",
@@ -17,6 +20,7 @@
     "server-only": "^0.0.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",
