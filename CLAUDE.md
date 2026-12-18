@@ -92,7 +92,7 @@ browser ──► Next.js 16 (web, :3001)
 
 ## Build plan
 
-**Steps 0–8 are done.** 0–3: backend contracts, the SSE spike, the design system and motion primitives, the data layer, auth pages. 4–8 are recorded below, each with what it settled — the detail is kept because the reasoning is interview material, not because anything is outstanding. Only step 9 remains. A whiteboard with the plan exists in the claude.ai project.
+**Steps 0–8 are done.** 0–3: backend contracts, the SSE spike, the design system and motion primitives, the data layer, auth pages. 4–9 are recorded below, each with what it settled — the detail is kept because the reasoning is interview material, not because anything is outstanding. **Phase 8 is complete.** A whiteboard with the plan exists in the claude.ai project.
 
 ### Step 4: Dashboard and new game — **done**
 - `/dashboard` (server component via `serverApi`): Active and Completed sections. Each game is a "volume" in a `TiltCard` (`bg-paper-2`, square corners: genre in `.rubric`, title in serif, `turn n · p%` in tabular `text-meta`). The empty state is a sentence plus a link to `/new`. A header has the wordmark and a sign-out button (`POST /auth/logout`, then `router.replace("/")` and `router.refresh()`).
@@ -137,7 +137,7 @@ Nineteen findings, listed with file and line before anything was touched, then f
 
 Reduced motion, 200% zoom and 375px all passed unchanged. Chrome's extension dropped out before the last two commits could be confirmed visually — worth one look at `/admin` and at a keyboard-played ending.
 
-### Step 9: Prove it
+### Step 9: Prove it — **done**
 Playwright end-to-end, in **two tiers** (agreed with Hossein).
 
 **Default run — `FAKE_LLM=1`, faked at the lowest layer only.** The MCP tool servers are what pretend: `story-tools` returns canned schema-valid JSON (a segment, three choices, a fixed large `progress_delta`), `knowledge-tools` returns no lore, `audio-tools` returns a tiny static file. *Everything above stays real* — A2A, LangGraph, Redis locks, Postgres, SSE, cookies, metrics, the UI. A story reaches `progress_100` in about four turns. Deterministic, free, fast.
@@ -150,7 +150,24 @@ Playwright end-to-end, in **two tiers** (agreed with Hossein).
 
 **Coverage:** register → new game → play to an ending (choices driven by keyboard only) → the dashboard shows it completed; the locked-genre message; a two-tab 409 resync; a reload mid-story rebuilding exactly.
 
-Then write `PROGRESS_Phase8.md` in the style of `PROGRESS_Phase7.md`. Those live **outside** the repo; don't commit them.
+**Built, and what later work must respect:**
+
+```fish
+npm run e2e        # 6 tests, ~45s, free. Needs: docker compose -f docker-compose.yml -f docker-compose.e2e.yml up -d
+npm run e2e:live   # 1 test, ~27s, REAL SPEND (~$0.014/run). Needs the plain stack plus MAX_TURNS_FREE=2
+```
+
+- **The suite runs the production build on :3100**, not `next dev` — `next start` gzips, and `no-transform` is the only reason SSE survives it. Port 3100 so a dev server on 3001 is never disturbed. `live` is a separate Playwright *project*, not a grep flag, so it cannot start by forgetting something.
+- **Everything is located by role and label, never a test id.** Three of the four test bugs found were only visible because of that. Two helpers exist because of what they taught:
+  - `formNote(page)` excludes `#__next-route-announcer__`, the empty `role="alert"` Next renders on every page, which otherwise trips strict mode.
+  - `pickGenre(page, …)` clicks the wrapping `<label>`: `GenrePicker`'s radio is `.sr-only`, so `.check()` waits forever. Never "fix" that with `force: true` — it would pass while proving nothing.
+- **`settledTranscript(page)`, never a raw `allInnerTexts()`, when comparing transcripts.** `StreamingText` reveals at 60 chars/s, so a tab that just played a turn is mid-animation while a resynced or reloaded tab shows it whole. It waits for stability, not a fixed sleep, so it survives the pace being retuned.
+- **Test users must be `@example.com`.** Pydantic's `EmailStr` refuses `.test` as a reserved special-use name.
+- **The fake sits behind three independent layers:** `FAKE_LLM` is declared only in `docker-compose.e2e.yml`; that file pins `APP_ENV=test`; and the import-time guard catches every other route. `APP_ENV` and `MAX_TURNS_FREE` are declared in the base compose — without that the guards read correctly and protected nothing.
+- **Fake calls record no tokens and no cost**, only `sf2_fake_llm_calls_total{tool}`, so `sf2_llm_cost_usd_total` is a record of real spend by construction. Verified both ways: 0 fake calls on the live stack, 0 cost on the faked one.
+- The faked suite can only ever reach `progress_100`; `@live` is the only thing that exercises `turn_limit`. **Each tier covers one ending — don't collapse them.**
+
+`PROGRESS_Phase8.md` is written, in the style of `PROGRESS_Phase7.md`. Those live **outside** the repo; don't commit them.
 
 ## Out of scope for Phase 8 (Phase 9 or the backlog)
 AWS deploy at games.hossein.ca, alerting rules, removing published ports, deleting the `p7-*` users, `.env.example` (add `COOKIE_SECURE`), a dark "candlelight" theme, token-level streaming through A2A, and a Redis JWT denylist for instant logout.
