@@ -1,0 +1,156 @@
+# StoryForge 2.0 (sf2_prototype): guide for Claude Code
+
+A distributed multi-agent AI storytelling app, built as a portfolio project. Its purpose is to demonstrate senior-level engineering judgment, so **every change should be explainable**. When you make a decision, say why, including when something is a trade-off or deliberately over-engineered.
+
+## Working agreement
+
+- **Explain the architectural "why"** for each change, not syntax. Hossein reviews and learns from every diff.
+- **One build step = one or more focused commits**, each at a clean checkpoint, with messages in the style of the existing history (imperative, specific).
+- **Before editing a file you haven't read in this session, read it.** Give edits, not wholesale replacements of generated or existing files. (A full replacement of `next.config.ts` once deleted the Tailwind loader.)
+- **Verify before declaring done:** `npx tsc --noEmit`, `npm run lint`, and the step's checks below. Report what you ran and what it showed.
+- **Pause for Hossein's review** at the end of steps 5 and 6. They carry the subtle correctness risks and are interview material.
+- Don't invent backend facts. If a route, field or node name isn't in this file, read the code.
+
+## Run it
+
+```fish
+# backend (everything containerized)
+docker compose up -d                      # wait for "Uvicorn running" in: docker compose logs --tail 5 api
+docker compose up -d --build api          # after gateway code changes
+
+# frontend (host, for HMR)
+cd web; npm run dev -- -p 3001            # http://localhost:3001
+npm run api:types                         # regenerate src/lib/api/schema.d.ts from the gateway's OpenAPI
+npm run build; and npm run start -- -p 3001   # production check (gzip active: SSE must still stream)
+```
+
+Shell is **fish**. Gotcha: an empty variable inside a word deletes the whole word (`localhost:8000/games/$GID` disappears if `$GID` is empty), so guard against that.
+
+Dev users (password `p7testpw`): `p7-free@example.com`, `p7-premium@example.com`, `p7-admin@example.com`.
+
+Ports: api 8000 · web 3001 · Prometheus 9090 · Grafana 3000 · Postgres 5432.
+
+## Architecture (decided; don't relitigate without asking)
+
+```
+browser ──► Next.js 16 (web, :3001)
+              ├─ pages (server components fetch the gateway directly, forwarding the cookie)
+              └─ /api/*  ──rewrite──►  FastAPI gateway (api, :8000)
+                                         ├─ auth: JWT in an httpOnly cookie (Bearer header still accepted)
+                                         ├─ LangGraph → A2A agents → MCP tool servers → OpenAI / Pinecone / Postgres
+                                         └─ Redis turn locks; Prometheus metrics
+```
+
+- **The browser only talks to Next.** `web/next.config.ts` rewrites `/api/:path*` to `${API_ORIGIN}/:path*`, so everything is same-origin with no CORS. The gateway keeps clean paths (`/auth/login`, not `/api/auth/login`).
+- **Auth:** `/auth/login` sets the `sf2_token` cookie (`HttpOnly; SameSite=Lax; Secure` when `COOKIE_SECURE=true`) and still returns the token in the body for curl and tests. `/auth/logout` clears it. `get_current_user` reads the Bearer header first, then the cookie. Missing or invalid credentials give **401** (not 403). The JWT carries `sub` and `tier`; Phase 7 cost metrics depend on `tier`.
+- **The gateway is the only place auth is enforced.** `web/src/proxy.ts` (Next 16's rename of middleware; use `proxy.ts`, **not** `middleware.ts`) only redirects visitors with no cookie on `/dashboard`, `/new`, `/play`, `/admin`. It never decodes the JWT. `/login` and `/register` never redirect logged-in users away, because with an expired cookie that would loop.
+- **SSE is proven through the rewrite in dev and in `next start`.** Every streaming response must send `gateway/services/sse.py`'s `SSE_HEADERS` (`Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`). `no-transform` is what makes Next's gzip skip the stream. Don't set `compress: false`.
+- **Tailwind v4 goes through its Turbopack loader**, registered in `next.config.ts` under `turbopack.rules["*.css"]`. There is no `postcss.config`. Keep that block when editing the config.
+
+## Frontend conventions
+
+- **Design source of truth: `web/DESIGN.md`.** Read it before any UI work. Tokens live in `web/src/app/globals.css`, and Tailwind's default colours, radii, shadows, text sizes and easings are **deleted**, so `rounded-2xl`, `shadow-lg` and `bg-indigo-600` generate nothing. Use only token utilities: `bg-paper`, `bg-paper-2`, `text-ink`, `text-ink-soft`, `text-ink-faint`, `border-rule`, `bg-rubric`/`text-rubric`, `font-serif`/`font-sans`, `text-title|story|body|margin|meta`, `rounded-pill` (audio toggle only), `ease-out`, `ease-in-out`.
+- **One rubric (accent) element per screen state.** Genre ink comes from `data-genre="fantasy|horror|cyberpunk"` on the story page root; it switches `--rubric` and nothing else.
+- **Components that already exist; use them, don't re-create them:**
+  - `components/ui/Button` (primary ink / secondary hairline, `pending` state)
+  - `components/ui/Field` (label + input + error, password show/hide)
+  - `components/ui/FormNote` (form-level message with a rubric rule)
+  - `components/motion/MagneticCTA`: **landing page only** (the label moves, not the button)
+  - `components/motion/TiltCard`: **dashboard volumes only** (velocity lean, max 3°)
+  - `components/motion/SquashToggle`: **audio narration only** (native `role="switch"`)
+  - `components/motion/ProgressRule`: story progress (scaleX, linear, animates only on change)
+  - `components/motion/StreamingText`: paced reveal at 60 chars/s, decoupled from network chunks, sentence-level `aria-live`. **Contract: one instance per turn, `key={turn_id}`;** history and resyncs render with `streaming={false}`. Text already shown must never animate again.
+  - `.press` / `.press-soft` classes (the `scale` property; composes with Motion transforms), `.rubric`, `.dropcap`, `.marginalia`
+  - `lib/motion.ts`: `useRichMotion()` (fine pointer AND no reduced motion), spring constants
+- **API access:**
+  - Browser code: `api<T>(path, { method, json })` from `lib/api/client.ts` (goes through `/api`; the cookie travels automatically).
+  - Server components: `serverApi<T>(path, returnTo)` from `lib/api/server.ts` (calls `API_ORIGIN` directly, forwards the cookie, and **redirects to `/login?next=` on 401**). It's marked `server-only`.
+  - Errors: `ApiError { status, detail }`. `detail` is a string for most errors, a list for 422 (use `fieldErrorsFrom422`), and an object for turn 409s (`{ error, turn_count }`).
+  - Types: `lib/api/types.ts` gives names to `schema.d.ts`. After any backend response change, run `npm run api:types`. **Every endpoint the UI calls should have a `response_model`**, so its type is generated rather than hand-written. (`/genres`, `/auth/me` and `/auth/login` don't have one yet; add models when you first use them.)
+  - Redirect targets from `?next=` always go through `safeNext()` (open-redirect guard).
+- **Forms:** client-side `fetch`, not Server Actions, so the gateway's `Set-Cookie` reaches the browser directly. `noValidate`; the client checks only emptiness; the server owns the rules. Keep `pending` true through a successful navigation.
+- **Markup:** never put block content (`div`, `p`, components that render them) inside `<p>`; it breaks hydration. `layout.tsx` has `suppressHydrationWarning` on `<html>` because browser extensions inject attributes there; it covers only that element.
+- **Voice (DESIGN.md §10):** say what happened, then what to do. No "Oops", no "Something went wrong", no exclamation marks, no marketing verbs.
+
+## Backend facts the UI depends on
+
+- `POST /games/new {genre_id, title}` returns `{game_id, title, genre, progress, status}`. It checks the genre's tier (403 "The X genre requires the Y tier.") **before** the per-tier active-game limit (403; free 1, premium 5, admin effectively unlimited).
+- `GET /games?status=active|ended` returns `GameSummary[]`, newest first.
+- `GET /games/{id}` returns `GameDetail`: `turns` (oldest first: `turn_id`, `turn_number`, `user_choice` (null on the opening turn), `story_segment`), `choices` (`[]` when ended or before the opening turn), `turn_count`, `progress`, `status`, `ending_type`, `ending_summary`. All reads happen in one REPEATABLE READ transaction. Another user's game gives 404, not 403.
+- `GET /genres` returns `[{id, name, description, tier_required, locked}]`, playable genres first. Locked genres are shown, not hidden.
+- `POST /games/{id}/turn {turn_number, choice}`:
+  - **New turn:** `turn_number = turn_count + 1`.
+  - **Opening turn:** `turn_number: 1, choice: ""`.
+  - **Retry of the latest turn with the same choice:** replayed from Postgres at no cost.
+  - **Stale:** 409 with `detail = {error, turn_count}`. Resync from `turn_count`.
+  - **Duplicate in flight** (Redis lock): 409 with the same shape.
+  - **Ended game:** 400.
+  - **Agent failure:** 502.
+  - Response: `{turn_id, story_segment, choices, progress, should_end, ending_type, ending_summary}`.
+- `ending_type`: `progress_100` | `turn_limit`. Narration audio is premium-only. **Read `gateway/routers/narration.py` for its route and response before building the player.**
+- Gateway gotchas: asyncpg returns JSONB as a **string** (`json.loads` it); the OpenAI client is `AsyncOpenAI` with `await client.chat.completions.create(...)`, and `message.content` is a JSON string. Never hold a DB connection during a slow call. Multi-table writes go in one transaction.
+
+## Build plan
+
+**Steps 0–8 are done.** 0–3: backend contracts, the SSE spike, the design system and motion primitives, the data layer, auth pages. 4–8 are recorded below, each with what it settled — the detail is kept because the reasoning is interview material, not because anything is outstanding. Only step 9 remains. A whiteboard with the plan exists in the claude.ai project.
+
+### Step 4: Dashboard and new game — **done**
+- `/dashboard` (server component via `serverApi`): Active and Completed sections. Each game is a "volume" in a `TiltCard` (`bg-paper-2`, square corners: genre in `.rubric`, title in serif, `turn n · p%` in tabular `text-meta`). The empty state is a sentence plus a link to `/new`. A header has the wordmark and a sign-out button (`POST /auth/logout`, then `router.replace("/")` and `router.refresh()`).
+- `/new`: genres from `GET /genres`. Locked genres are visible, inert, and say why ("Horror is a premium genre."). There's a title field. Submit calls `POST /games/new` and then navigates to `/play/{game_id}`. Show both 403 messages through `FormNote`.
+- Optional: a view-transition morph from a volume to the story title. Check the installed Next version's docs for whether `experimental.viewTransition` is needed; skip it if it's flaky.
+- **Done when:** a new user can register, create a game in an unlocked genre, see it on the dashboard, and gets the right message for a locked genre or the game limit.
+
+### Step 5: Story page — **done** (reviewed)
+- `/play/[id]`: the server loads `GameDetail` with `serverApi`, then hands it to a client `PlayClient`. Set `data-genre` on the root.
+- Transcript: each past turn shows the player's choice (serif italic, `ink-soft`) and then the segment (`StreamingText streaming={false}`, keyed by `turn_id`). The opening turn uses `.dropcap`; later turns begin with a `¶` pilcrow.
+- `turn_count == 0` and not ended: auto-submit the opening turn (`turn_number: 1, choice: ""`) exactly once. Guard against React StrictMode's double effect, which would otherwise send two requests.
+- Choices: the rows from DESIGN.md §8. Keys `1`/`2`/`3` select and Enter commits. The committed row turns `bg-rubric text-paper` with a `■` marker; the others go inert.
+- **409 handling:** refetch `GET /games/{id}` through `api`, replace the state, and show a `FormNote` ("This turn was already played elsewhere. Picking up where the story is now."). For the lock-busy 409, poll the snapshot every few seconds until `turn_count` increases, with a note. Decide the exact UX with Hossein.
+- `ProgressRule` at the top. When `should_end`: the ending ceremony (DESIGN.md §9: final segment, then a rubric rule drawn across the page with `clip-path`, then the `ending_summary`) and a link back to the dashboard.
+- Premium: a `SquashToggle` labelled "Narration" plus the audio player (read the narration route first). Free users don't get a disabled toggle; they see nothing, or one line explaining it's a premium feature.
+- **Done when:** a full story can be played from a fresh game to an ending, a reload mid-story rebuilds exactly, two tabs produce a clean resync, and the whole thing works keyboard-only.
+
+### Step 6: Real streaming — **done** (reviewed)
+Built to these constraints, all of which held:
+- **The turn must be a POST.** Don't add a GET that starts a turn: with `SameSite=Lax`, a cross-site link could trigger a cookie-authenticated GET, which would spend money. So the client uses `fetch` with a `ReadableStream` and parses the SSE frames itself (or uses a small fetch-based SSE parser), **not `EventSource`**, which can only send GET. Verify that a POST stream also passes through the rewrite and `next start` unbuffered, the same way the GET probe did.
+- **Reuse, don't fork, the turn logic.** Extract the shared checks from `submit_turn` (ownership, `turn_number` rules, replay, ended guard) so the JSON and streaming endpoints behave identically. A replay emits a single completed event.
+- **Event schema (suggested):** `stage {node, phase: "start"|"end"}`, `segment {turn_id, story_segment, choices, progress, should_end, ending_type, ending_summary}`, `error {status, detail}`, `done`. Read `gateway/orchestrator/graph.py` for the real node names. Stage start events need `astream_events` or a custom stream writer, because `stream_mode="updates"` only reports node completions.
+- **Honest limit:** story text is generated inside an MCP tool behind an A2A agent, so it arrives **whole** when the narrative node finishes, not token by token. The 60 chars/s paced reveal is what makes it read as a stream. True token streaming would need A2A `message/stream` plus MCP progress. It's a possible extension; document it, and don't fake it.
+- **Client disconnects:** prefer running the graph as a background task feeding a queue, so a closed tab doesn't cancel a half-finished, already-paid-for turn; the reload then shows the committed turn. Keep the Redis lock semantics and Phase 7 metrics (`TURN_OUTCOMES` and the rest) exactly as before.
+- Marginalia: map `stage` events to the copy in DESIGN.md §8 ("consulting the lore…", "the characters stir…", "weighing an ending…"). **Show a note only when its event actually arrived.** Notes settle to `ink-faint` when the turn completes.
+- **Done when:** stage notes appear live during a real turn, the text reveals smoothly, a production build streams unbuffered, and closing the tab mid-turn followed by a reload shows the committed turn.
+
+### Step 7: Admin — **done**
+- `/admin` (admin tier; the gateway enforces it, and the UI just hides the link from others): a lore upload form (find the existing upload route in the gateway/knowledge-tools code) and an embedded Grafana dashboard.
+- **Grafana must not be exposed directly.** Add a gateway route such as `/admin/grafana/{path}` behind `require_tier("admin")` that proxies to `http://grafana:3000` (`httpx`, streamed). Configure Grafana for a sub-path (`GF_SERVER_ROOT_URL`, `GF_SERVER_SERVE_FROM_SUB_PATH=true`), embedding (`GF_SECURITY_ALLOW_EMBEDDING=true`), and anonymous Viewer access, which is safe only because Grafana is reachable solely through the admin-gated proxy (Phase 9 removes its published port). The iframe points at `/api/admin/grafana/d/sf2-overview?kiosk`. Verify each Grafana setting against the docs for the running version (13.4).
+- **Done when:** the admin user sees live panels, and free and premium users get 403 on the proxy route even with a hand-crafted URL.
+
+### Step 8: Audit pass — **done**
+Nineteen findings, listed with file and line before anything was touched, then fixed in eight themed commits. What it changed that later work must respect:
+
+- **The palette in `globals.css` is correct and DESIGN.md was stale**, not the other way round. Aged rag paper (`#EBDFC4`) is deliberate. DESIGN.md §3/§4 now carry the measured contrast numbers.
+- **`--measure-story: 768px`** is the §5 66ch measure resolved once. Use it, not `max-w-[66ch]`, anywhere a sans container wraps serif story text: `ch` is measured in the element's own font, so the class silently means two different widths.
+- **`.rubric` is uppercase at 0.8em**, because Literata through `next/font` ships no `smcp` and synthesised small caps look thin.
+- **`.tap`** lifts a small text control to the 44px touch minimum invisibly (padding plus matching negative margin). Horizontal padding is capped at 12px so header links with `gap-6` never overlap.
+- **Durations come from tokens** via Tailwind 4.3's `duration-(--dur-quick)`; `--default-transition-timing-function` is `ease`, since Tailwind's own default opens with an ease-in §9 bans.
+- **Focus survives a turn.** Committing disables the rows, which drops focus to `<body>`; `Choices` puts a keyboard reader back on the first new choice, and `PlayClient` hands them the ending section when the story ends. The test is `:focus-visible` at commit time, so a mouse reader is never moved.
+
+Reduced motion, 200% zoom and 375px all passed unchanged. Chrome's extension dropped out before the last two commits could be confirmed visually — worth one look at `/admin` and at a keyboard-played ending.
+
+### Step 9: Prove it
+Playwright end-to-end, in **two tiers** (agreed with Hossein).
+
+**Default run — `FAKE_LLM=1`, faked at the lowest layer only.** The MCP tool servers are what pretend: `story-tools` returns canned schema-valid JSON (a segment, three choices, a fixed large `progress_delta`), `knowledge-tools` returns no lore, `audio-tools` returns a tiny static file. *Everything above stays real* — A2A, LangGraph, Redis locks, Postgres, SSE, cookies, metrics, the UI. A story reaches `progress_100` in about four turns. Deterministic, free, fast.
+
+**One `@live` smoke test.** Real OpenAI, a test-only turn limit of 2 from an env var, exercising the `turn_limit` ending. Excluded from the default run.
+
+**Guards, non-negotiable:**
+- Every service **refuses to start** if `FAKE_LLM` or the turn-limit override is set while `APP_ENV=production`.
+- Faked calls are counted in metrics under their own label, so they can never be read as real spend.
+
+**Coverage:** register → new game → play to an ending (choices driven by keyboard only) → the dashboard shows it completed; the locked-genre message; a two-tab 409 resync; a reload mid-story rebuilding exactly.
+
+Then write `PROGRESS_Phase8.md` in the style of `PROGRESS_Phase7.md`. Those live **outside** the repo; don't commit them.
+
+## Out of scope for Phase 8 (Phase 9 or the backlog)
+AWS deploy at games.hossein.ca, alerting rules, removing published ports, deleting the `p7-*` users, `.env.example` (add `COOKIE_SECURE`), a dark "candlelight" theme, token-level streaming through A2A, and a Redis JWT denylist for instant logout.
