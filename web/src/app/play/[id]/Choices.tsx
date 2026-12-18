@@ -30,7 +30,7 @@ export function Choices({
   choices: string[];
   committed: string | null; // the row being submitted right now
   busy: boolean;
-  onCommit: (choice: string) => void;
+  onCommit: (choice: string, viaKeyboard: boolean) => void;
 }) {
   const rows = useRef<(HTMLButtonElement | null)[]>([]);
   // Set at commit time, consumed when the next set of rows arrives.
@@ -74,8 +74,12 @@ export function Choices({
               type="button"
               disabled={busy}
               onClick={(e) => {
-                returnFocus.current = e.currentTarget.matches(":focus-visible");
-                onCommit(choice);
+                // One read of the browser's own keyboard-intent answer, used here
+                // to decide whether to take focus back, and passed up because the
+                // ending has the same question to answer.
+                const viaKeyboard = e.currentTarget.matches(":focus-visible");
+                returnFocus.current = viaKeyboard;
+                onCommit(choice, viaKeyboard);
               }}
               className={`press-soft flex min-h-11 w-full items-baseline gap-3 px-3 py-3 text-left font-serif text-story transition-colors duration-(--dur-quick) disabled:cursor-not-allowed ${
                 isCommitted

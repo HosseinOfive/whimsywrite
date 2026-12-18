@@ -227,10 +227,24 @@ export function PlayClient({
     };
   }, [phase, game.turn_count, gameId]);
 
+  // The ending replaces the choices entirely, so the restore Choices does for
+  // itself can't help there: it unmounts. Same rule, one level up.
+  const endingSection = useRef<HTMLElement>(null);
+  const endingTakesFocus = useRef(false);
+
   const busy = phase !== "idle";
   // Only ceremonial when the ending happened here, in front of the reader.
   const endedThisSession =
     ended && liveTurnId !== null && lastTurn?.turn_id === liveTurnId;
+
+  useEffect(() => {
+    if (!endedThisSession || !endingTakesFocus.current) return;
+    endingTakesFocus.current = false;
+    endingSection.current?.focus();
+    // endedThisSession, not `ended`: re-reading a finished story is a page load,
+    // nobody's focus to move. The ref is only ever set by a keyboard commit, so a
+    // mouse reader is left where they were, and a reload clears it with the page.
+  }, [endedThisSession]);
 
   return (
     <>
@@ -285,14 +299,25 @@ export function PlayClient({
               choices={game.choices}
               committed={committed}
               busy={busy}
-              onCommit={(choice) => void submit(choice, game.turn_count + 1)}
+              onCommit={(choice, viaKeyboard) => {
+                endingTakesFocus.current = viaKeyboard;
+                void submit(choice, game.turn_count + 1);
+              }}
             />
           </div>
         )}
       </div>
 
       {ended && (
-        <section className="mt-12 max-w-(--measure-story)">
+        // tabIndex -1 so focus can be placed here but the section never joins the
+        // tab order. The ring is suppressed because the reader did not navigate
+        // here -- we moved them -- and a 2px rubric outline around the whole
+        // ceremony would be a second red on the page besides.
+        <section
+          ref={endingSection}
+          tabIndex={-1}
+          className="mt-12 max-w-(--measure-story) focus-visible:outline-none"
+        >
           <EndingRule draw={endedThisSession} />
           {game.ending_type && (
             <p className="rubric mt-8">
