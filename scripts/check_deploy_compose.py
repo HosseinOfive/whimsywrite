@@ -166,6 +166,43 @@ def check(path: Path) -> list[str]:
     return fails
 
 
+COMPOSE_FILES = ("docker-compose.yml", "docker-compose.prod.yml")
+VAR_IN_COMPOSE_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def check_env_example(root: Path) -> list[str]:
+    """Every ${VAR} either compose file uses must appear in .env.example.
+
+    Separate from the rendered-file checks because it is about the repo, not the
+    artefact: a variable nobody documented is one a deployer cannot know to set,
+    and the failure shows up as a service refusing to start on the instance --
+    which is the right behaviour, found at the worst possible time.
+    """
+    example = root / ".env.example"
+    if not example.is_file():
+        return [".env.example is missing"]
+
+    # A commented-out `# WEB_HOST_PORT=3002` still documents the variable; what
+    # matters is that a reader can find it, not that it has a value.
+    documented = {
+        m.group(1)
+        for line in example.read_text().splitlines()
+        if (m := re.match(r"^\s*#?\s*([A-Z][A-Z0-9_]*)=", line))
+    }
+
+    used: set[str] = set()
+    for name in COMPOSE_FILES:
+        path = root / name
+        if path.is_file():
+            used |= set(VAR_IN_COMPOSE_RE.findall(path.read_text()))
+
+    missing = sorted(used - documented)
+    return [
+        f".env.example does not document {v}, which the compose files reference"
+        for v in missing
+    ]
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -175,6 +212,7 @@ def main() -> int:
         sys.exit(f"no such file: {path}")
 
     fails = check(path)
+    fails += check_env_example(Path(__file__).resolve().parent.parent)
     if fails:
         print(f"\n  {path}: {len(fails)} problem(s)\n")
         for f in fails:
