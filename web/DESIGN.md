@@ -140,8 +140,20 @@ Each component has one behaviour, and each behaviour reflects a real state.
 - Each story is a "volume": a `--paper-2` block with square corners, showing title, genre in small caps, turn and progress.
 - **Velocity tilt:** at most 3°, spring settle (`bounce` 0.15), only on hover-capable fine pointers. This is the one place tilt lives.
 
-**Landing call to action**
+**Landing call to action** (`/`)
 - The page's only rubric element. **Magnetic pull**: at most 6px, spring, fine pointers only. This is the one place magnetic lives.
+- **Two states, decided by whether the visitor holds a session cookie.** One link cannot serve both readers honestly: whichever label is chosen, it is wrong for the other half of the people who click it.
+
+  | Session | Label | Goes to | Second action |
+  |---|---|---|---|
+  | None | "Begin a story" | `/register` | "Already have an account? **Sign in**." beneath it |
+  | Present | "Continue your stories" | `/dashboard` | none |
+
+- Both states use the same magnetic button. The difference is wording and destination, not treatment: the page still has exactly one rubric element in either state (§3).
+- A reader who is already signed in is **not** offered sign-in. A second action there is noise, and the header on every signed-in page already carries sign-out.
+- Only the cookie's **presence** is read, never its contents. The page does not decode the JWT; the gateway remains the only thing that judges a token. So "signed in" here means "holds something that looks like a session" — exactly the confidence the wording needs, and no more.
+- An **expired** cookie therefore reads as signed in and goes to `/dashboard`, which answers 401 and redirects to `/login?next=/dashboard`. That is the right destination, and the chain cannot loop because `/login` and `/register` never redirect a signed-in reader away. That property is also what makes the signed-out branch safe to point at `/register`.
+- The cost is that `/` is server-rendered per request rather than prerendered. Accepted: it is one cookie read with no I/O, and a link that is right beats a link that is cached.
 
 **Audio toggle** (premium)
 - The one pill-shaped track. **Squash on landing:** `scaleX` 1.15 then `scaleY` 0.9, settling on a spring.
