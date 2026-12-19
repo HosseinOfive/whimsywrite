@@ -111,7 +111,8 @@ SHORT_JWT="tooshort"
 
 # config_case <expect-substring> <label> [-e VAR=VAL ...]
 #   expect-substring: text that MUST appear in the output.
-#     Use OK_BOOTS to assert the opposite -- that config resolved cleanly.
+#     Use OK_BOOTS to assert the opposite -- that config resolved cleanly --
+#     or OK_BOOTS_SECURE to also assert the resolved COOKIE_SECURE is True.
 config_case() {
   local expect="$1" label="$2"
   shift 2
@@ -127,6 +128,12 @@ print("CONFIG_OK", settings.COOKIE_SECURE)' 2>&1)"
   if [[ "${expect}" == "OK_BOOTS" ]]; then
     # A clean resolve: the marker printed AND the process exited 0.
     if [[ "${rc}" -eq 0 ]] && grep -q "CONFIG_OK" <<<"${out}"; then ok="yes"; fi
+  elif [[ "${expect}" == "OK_BOOTS_SECURE" ]]; then
+    # A clean resolve AND the right VALUE. Every other case here asserts on a
+    # refusal, so none of them can see what a default actually resolves to --
+    # and COOKIE_SECURE's production default is the whole protection when the
+    # variable is simply absent, which is the common case on a real host.
+    if [[ "${rc}" -eq 0 ]] && grep -q "CONFIG_OK True" <<<"${out}"; then ok="yes"; fi
   else
     # A refusal: the guard's own wording, AND a non-zero exit, AND no marker.
     if [[ "${rc}" -ne 0 ]] && grep -qF -- "${expect}" <<<"${out}" \
@@ -171,6 +178,15 @@ config_case OK_BOOTS "prod, everything set"  \
     "${PROD_ENV[@]}" -e "JWT_SECRET=${GOOD_JWT}"
 config_case OK_BOOTS "dev, nothing set (defaults)" \
     -e APP_ENV=development
+
+# The DEFAULT, which no refusal case above can observe: COOKIE_SECURE absent
+# under production must boot AND resolve to True. A guard that only ever
+# rejects wrong values says nothing about what happens when there is no value,
+# and "no value" is what a host that was never told about this flag provides.
+config_case OK_BOOTS_SECURE "prod, COOKIE_SECURE unset -> True" \
+    "${PROD_ENV[@]}" -e "JWT_SECRET=${GOOD_JWT}"
+config_case OK_BOOTS_SECURE "APP_ENV unset, COOKIE_SECURE unset -> True" \
+    -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}" -e "JWT_SECRET=${GOOD_JWT}"
 
 echo
 echo "APP_ENV reaches the container - through COMPOSE, not docker run"
