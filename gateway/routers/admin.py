@@ -75,7 +75,18 @@ async def close_grafana_client() -> None:
         _grafana = None
 
 
-@router.api_route("/grafana/{path:path}", methods=["GET", "POST", "HEAD", "OPTIONS"])
+# include_in_schema=False: this is iframe plumbing, not client API. FastAPI
+# derives one operation id for the whole api_route from route.methods, which is
+# an unordered set, so the suffix was chosen afresh on every boot and three
+# restarts gave _options, _get and _post in turn -- every regeneration of
+# schema.d.ts carried a spurious diff. An explicit operation_id cannot fix it:
+# OpenAPI requires unique ids and one value would be repeated across all four
+# methods. Nothing generates a client for this route, so it leaves the schema.
+@router.api_route(
+    "/grafana/{path:path}",
+    methods=["GET", "POST", "HEAD", "OPTIONS"],
+    include_in_schema=False,
+)
 async def grafana_proxy(path: str, request: Request) -> StreamingResponse:
     """Serve Grafana through an admin-gated path, so it is never reachable directly.
 
