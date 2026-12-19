@@ -1,6 +1,6 @@
 """
 Creates the  database schema.
-Run this once against a fresh database to build all six tables.
+Run this once against a fresh database to build all five tables.
 
 Usage (from project root, with gateway venv active):
     python scripts/create_tables.py
@@ -79,14 +79,6 @@ CREATE TABLE IF NOT EXISTS turns (
     CONSTRAINT turns_game_turn_unique UNIQUE (game_id, turn_number)
 );
 
-CREATE TABLE IF NOT EXISTS audio_cache (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    turn_id UUID REFERENCES turns(id) ON DELETE CASCADE,
-    audio_url TEXT NOT NULL,
-    expires_at TIMESTAMP NOT NULL,
-    created_at TIMESTAMP DEFAULT NOW()
-);
-
 ALTER TABLE games ADD COLUMN IF NOT EXISTS ending_summary TEXT;
 ALTER TABLE games ADD COLUMN IF NOT EXISTS ending_type VARCHAR(20);
 """
@@ -98,7 +90,7 @@ async def main():
     print(f"Connected to {target.path.lstrip('/')} at {target.hostname}:{target.port}")
     try:
         await conn.execute(SCHEMA)
-        print("Schema created (or already existed). All six tables are ready.")
+        print("Schema created (or already existed). All five tables are ready.")
     finally:
         await conn.close()
         print("Connection closed.")
