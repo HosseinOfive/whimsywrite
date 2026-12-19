@@ -3,10 +3,11 @@ import { MagneticCTA } from "@/components/motion/MagneticCTA";
 
 /**
  * The call to action is this page's single rubric element, and the only magnetic
- * one in the system (DESIGN.md §8). It points at /dashboard rather than /login so
- * one link serves both visitors: proxy.ts sends anyone without a cookie to
- * /login?next=/dashboard, and signed-in readers go straight to their shelf. The
- * page itself stays static, with no need to read the session to pick a href.
+ * one in the system (DESIGN.md §8). It points at /register, because this page is
+ * read overwhelmingly by first-time visitors, and the sign-in line beneath it
+ * carries the returning reader. Neither href reads the session, so the page stays
+ * static: /register and /login deliberately never redirect a signed-in reader
+ * away, since an expired cookie would make that a loop.
  */
 export default function LandingPage() {
   return (
@@ -19,11 +20,15 @@ export default function LandingPage() {
         decide what happens next.
       </p>
 
-      <div className="mt-12 flex items-baseline gap-8">
-        <MagneticCTA href="/dashboard">Begin a story</MagneticCTA>
-        <Link href="/login" className="tap text-body text-ink underline underline-offset-4">
-          Sign in
-        </Link>
+      <div className="mt-10">
+        <MagneticCTA href="/register">Begin a story</MagneticCTA>
+        <p className="mt-6 text-body text-ink-soft">
+          Already have an account?{" "}
+          <Link href="/login" className="tap text-ink underline underline-offset-4">
+            Sign in
+          </Link>
+          .
+        </p>
       </div>
     </main>
   );
