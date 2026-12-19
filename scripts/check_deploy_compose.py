@@ -62,18 +62,51 @@ def check(path: Path) -> list[str]:
     if not services:
         return [f"{path} declares no services at all"]
 
-    # 1. Exactly one service publishes a port, it is `web`, and it targets 3000.
+    # 1. Exactly one service publishes a port, it is `web`, it targets 3000, and
+    #    the host side defaults to 80.
+    #
+    #    "web publishes NOTHING" is as fatal as "something else publishes too",
+    #    and it is the easier mistake to make: `ports: !reset` followed by a
+    #    replacement list silently discards the list as well, which is exactly
+    #    how this file first rendered. A stack nobody can reach starts, passes
+    #    its healthchecks and looks fine.
     publishing = {n: s["ports"] for n, s in services.items() if s.get("ports")}
     if set(publishing) != {"web"}:
+        missing = "web" not in publishing
         fails.append(
             f"expected only `web` to publish ports, got {sorted(publishing) or 'none'}"
+            + (" -- web publishes nothing, so the site would be unreachable"
+               if missing else "")
         )
     for spec in publishing.get("web", []):
         # With --no-interpolate a port whose published side is a ${VAR} stays a
         # string; a fully literal one is already a mapping.
-        target = spec.get("target") if isinstance(spec, dict) else spec.rsplit(":", 1)[-1]
+        if isinstance(spec, dict):
+            target, published = spec.get("target"), str(spec.get("published"))
+        else:
+            published, _, target = str(spec).rpartition(":")
         if str(target) != "3000":
             fails.append(f"web publishes to container port {target}, expected 3000")
+
+        # The ALB forwards to 80 on the instance, so that must be the DEFAULT --
+        # not merely what today's shell happens to hold. ${WEB_HOST_PORT:-80}
+        # satisfies it; ${WEB_HOST_PORT} alone does not, because an unset
+        # variable would publish nothing.
+        default = published
+        m = re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}", published)
+        if m:
+            default = m.group(1)
+        elif published.startswith("${"):
+            fails.append(
+                f"web's published port {published} has no default; the ALB "
+                f"targets 80 and an unset variable would publish nothing"
+            )
+            continue
+        if default != "80":
+            fails.append(
+                f"web's published port defaults to {default!r}, expected \"80\" "
+                f"(the ALB forwards to 80 on the instance)"
+            )
 
     # 2. No build: anywhere. The instance pulls from ECR; it never builds.
     for name, svc in sorted(services.items()):
