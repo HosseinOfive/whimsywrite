@@ -15,7 +15,15 @@ import { defineConfig, devices } from "@playwright/test";
  * the dev server could not catch a regression there.
  */
 const PORT = 3100; // not 3001: a running dev server must not be disturbed by a test run
-const BASE_URL = `http://127.0.0.1:${PORT}`;
+
+// E2E_BASE_URL points the suite at an ALREADY-RUNNING server instead of starting
+// its own -- used to run the identical tests against the containerised `web`
+// (Phase 9 step 1), which is the artefact production actually deploys. Without
+// it nothing would ever exercise the image: the suite's own `next start` shares
+// the source but not the Dockerfile, the standalone output, the copied
+// .next/static, HOSTNAME, or the non-root user.
+const EXTERNAL_BASE_URL = process.env.E2E_BASE_URL;
+const BASE_URL = EXTERNAL_BASE_URL ?? `http://127.0.0.1:${PORT}`;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -48,10 +56,14 @@ export default defineConfig({
     },
   ],
 
-  webServer: {
-    command: `npm run start -- -p ${PORT}`,
-    url: BASE_URL,
-    reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
-  },
+  // Omitted entirely when E2E_BASE_URL is set: Playwright must not start, wait
+  // for, or shut down a server it does not own.
+  webServer: EXTERNAL_BASE_URL
+    ? undefined
+    : {
+        command: `npm run start -- -p ${PORT}`,
+        url: BASE_URL,
+        reuseExistingServer: !process.env.CI,
+        timeout: 120_000,
+      },
 });

@@ -1,4 +1,25 @@
 services:
+  # The Next server. In production this is the ONLY service with a host port:
+  # Elastic Beanstalk with Compose disables its own nginx and expects the app to
+  # provide the proxy, and the /api/* rewrite is it. Here it publishes 3001 so a
+  # containerised web and a host-side `npm run dev` can never want the same
+  # port -- HMR development is unaffected by this service existing.
+  web:
+    build:
+      context: ./web
+      args:
+        # Fixed at BUILD time: the rewrite destination lands in
+        # .next/routes-manifest.json and no runtime value can move it.
+        - API_ORIGIN=http://api:8000
+    environment:
+      # Read at RUNTIME, per request, by src/lib/api/server.ts for server
+      # components. Same gateway, different lifetime -- see web/Dockerfile.
+      - API_ORIGIN=http://api:8000
+    ports:
+      - "${WEB_HOST_PORT:-3001}:3000"
+    depends_on:
+      api:
+        condition: service_started
   db:
     image: postgres:16-alpine
     environment:
