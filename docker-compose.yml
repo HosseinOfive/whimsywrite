@@ -7,6 +7,7 @@ services:
   # up -d` and `cd web; npm run dev -- -p 3001` can both run, and HMR keeps the
   # port it has had since Phase 3. Ports: web container 3002, HMR 3001, e2e 3100.
   web:
+    networks: [edge]
     build:
       context: ./web
       args:
@@ -23,6 +24,12 @@ services:
       api:
         condition: service_started
   db:
+    networks: [backend]
+    # Local stand-ins for RDS and ElastiCache. Behind a profile so the
+    # production compose does not need to remove them -- it simply never asks
+    # for the profile, and `docker compose up` starts nothing. Dev opts in with
+    # COMPOSE_PROFILES=localdata in .env.
+    profiles: [localdata]
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: storyforge
@@ -38,6 +45,7 @@ services:
       timeout: 5s
       retries: 5
   story-tools:
+    networks: [backend]
     build: ./mcp_servers/story_tools
     environment:
       # :? not :-, and this is the whole point. APP_ENV must REACH the container
@@ -60,6 +68,7 @@ services:
     ports:
       - "9001:9001"
   character-tools:
+    networks: [backend]
     build: ./mcp_servers/character_tools
     environment:
       - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
@@ -69,8 +78,10 @@ services:
     depends_on:
       db:
         condition: service_healthy
+        required: false
 
   knowledge-tools:
+    networks: [backend]
     build: ./mcp_servers/knowledge_tools
     ports:
       - "9002:9002"
@@ -82,6 +93,7 @@ services:
       - PINECONE_API_KEY=${PINECONE_API_KEY}
       - PINECONE_HOST=${PINECONE_HOST}
   api:
+    networks: [edge, backend, monitoring]
     
     build: ./gateway
     ports:
@@ -116,6 +128,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
+        # Absent in production, where DATABASE_URL points at RDS. Without this,
+        # compose errors out instead of starting the gateway.
+        required: false
       knowledge-tools:
         condition: service_started
       # Deliberately NOT depends_on grafana: prometheus scrapes this service, and
@@ -133,12 +148,20 @@ services:
         condition: service_started
       redis:
         condition: service_started
+        required: false
   redis:
+    networks: [backend]
+    # Local stand-ins for RDS and ElastiCache. Behind a profile so the
+    # production compose does not need to remove them -- it simply never asks
+    # for the profile, and `docker compose up` starts nothing. Dev opts in with
+    # COMPOSE_PROFILES=localdata in .env.
+    profiles: [localdata]
     image: redis:7-alpine
     command: redis-server --requirepass ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
   audio-tools:
+    networks: [backend]
     build: ./mcp_servers/audio_tools
     environment:
       # Arms the FAKE_LLM guard; see story-tools.
@@ -151,8 +174,11 @@ services:
     ports:
       - "9004:9004"
     depends_on:
-      - redis
+      redis:
+        condition: service_started
+        required: false
   ending-evaluator:
+    networks: [backend]
     build: ./agents/ending_evaluator
     ports:
       - "8004:8004"
@@ -176,6 +202,7 @@ services:
       retries: 5
       start_period: 5s
   narrative-director:
+    networks: [backend]
     build: ./agents/narrative_director
     ports:
       - "8003:8003"
@@ -200,6 +227,7 @@ services:
       retries: 5
       start_period: 5s
   world-builder:
+    networks: [backend]
     build: ./agents/world_builder
     ports:
       - "8001:8001"
@@ -216,6 +244,7 @@ services:
       retries: 5
       start_period: 5s
   character-director:
+    networks: [backend]
     build: ./agents/character_director
     ports:
       - "8002:8002"
@@ -234,7 +263,9 @@ services:
       retries: 5
       start_period: 5s
   grafana:
-    image: grafana/grafana:13.4.0
+    networks: [monitoring]
+    build:
+      context: ./monitoring/grafana
     ports:
       - "3000:3000"
     environment:
@@ -277,16 +308,18 @@ services:
       # defaults.ini, [live]: "0 disables Live".
       - GF_LIVE_MAX_CONNECTIONS=0
     volumes:
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      # Config is in the image now (monitoring/grafana/Dockerfile). Only STATE
+      # stays a volume.
       - grafana_data:/var/lib/grafana
     depends_on:
       - prometheus
 
   prometheus:
-    image: prom/prometheus:v3.17.0
+    networks: [backend, monitoring]
+    build:
+      context: ./monitoring
+      dockerfile: prometheus/Dockerfile
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     ports:
       - "9090:9090"
@@ -298,3 +331,27 @@ volumes:
   audio_data:
   prometheus_data:
   grafana_data:
+
+networks:
+  # Three networks so that "who can reach whom" is a property of the topology
+  # rather than of everyone remembering not to dial the wrong host.
+  #
+  #   edge        web <-> api. The browser's only path in, and the only place a
+  #               host port is published in production.
+  #   backend     api, the four agents, the four MCP servers, db, redis -- and
+  #               prometheus, which scrapes api/story-tools/knowledge-tools/
+  #               audio-tools and therefore has to reach them.
+  #   monitoring  prometheus, grafana, api. Nothing else.
+  #
+  # The step-1 plan sketched `monitoring` as holding every service Prometheus
+  # scrapes, which contradicts its own harder requirement that Grafana be
+  # reachable only from api and Prometheus: putting the tool servers on
+  # `monitoring` would let any of them reach an anonymous-Viewer Grafana. The
+  # requirement wins -- Prometheus scrapes over `backend` instead, and
+  # `monitoring` carries only Grafana, Prometheus and the admin proxy.
+  #
+  # Defined in the BASE file, so dev runs the same topology production does. A
+  # network mistake that only appears in production is one nobody tests.
+  edge:
+  backend:
+  monitoring:

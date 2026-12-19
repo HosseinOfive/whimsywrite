@@ -1,0 +1,156 @@
+"""Refuse to ship a rendered production compose file that is wrong.
+
+    python3 -I scripts/check_deploy_compose.py deploy/docker-compose.yml
+
+Run with -I so nothing on the host's PYTHONPATH or user site dir can shadow an
+import. No third-party dependency: the structure comes from
+`docker compose config --format json` on THE RENDERED FILE ITSELF, which is the
+artefact that gets zipped and uploaded -- not a fresh render that might differ
+from what is on disk. --no-interpolate keeps every ${VAR} as a literal string,
+which is exactly what the secret check needs to see.
+
+Each rule below is here because getting it wrong is silent. A stray published
+port, an APP_ENV that re-opens the dev allowlist, a secret baked in as a
+literal: none of them stop the stack from coming up, and all of them are
+findable only by looking.
+"""
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# A secret must be a ${VAR} reference so Elastic Beanstalk supplies it at deploy
+# time. A literal here means it is in a file, and the file is in a zip.
+SECRET_RE = re.compile(r".*(_KEY|_SECRET|_PASSWORD)$")
+SECRET_NAMES = {"DATABASE_URL", "REDIS_URL"}
+VAR_REF_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*(:?[-?][^}]*)?\}$")
+
+# Services whose APP_ENV must be the literal string. Derived from the file, not
+# hard-coded: anything that declares APP_ENV at all has to say production.
+LITERAL_PROD = "production"
+
+
+def load(path: Path) -> dict:
+    out = subprocess.run(
+        ["docker", "compose", "-f", str(path), "config",
+         "--no-interpolate", "--format", "json"],
+        capture_output=True, text=True,
+    )
+    if out.returncode != 0:
+        sys.exit(f"could not parse {path}:\n{out.stderr.strip()}")
+    return json.loads(out.stdout)
+
+
+def env_of(svc: dict) -> dict[str, str]:
+    """Compose renders `environment` as a list of KEY=VALUE; make it a dict."""
+    raw = svc.get("environment") or []
+    if isinstance(raw, dict):
+        return {k: ("" if v is None else str(v)) for k, v in raw.items()}
+    pairs = {}
+    for item in raw:
+        key, _, value = str(item).partition("=")
+        pairs[key] = value
+    return pairs
+
+
+def check(path: Path) -> list[str]:
+    doc = load(path)
+    services: dict[str, dict] = doc.get("services") or {}
+    fails: list[str] = []
+
+    if not services:
+        return [f"{path} declares no services at all"]
+
+    # 1. Exactly one service publishes a port, it is `web`, and it targets 3000.
+    publishing = {n: s["ports"] for n, s in services.items() if s.get("ports")}
+    if set(publishing) != {"web"}:
+        fails.append(
+            f"expected only `web` to publish ports, got {sorted(publishing) or 'none'}"
+        )
+    for spec in publishing.get("web", []):
+        # With --no-interpolate a port whose published side is a ${VAR} stays a
+        # string; a fully literal one is already a mapping.
+        target = spec.get("target") if isinstance(spec, dict) else spec.rsplit(":", 1)[-1]
+        if str(target) != "3000":
+            fails.append(f"web publishes to container port {target}, expected 3000")
+
+    # 2. No build: anywhere. The instance pulls from ECR; it never builds.
+    for name, svc in sorted(services.items()):
+        if "build" in svc:
+            fails.append(f"{name} still has a build: key; production must pull from ECR")
+
+    # 3. APP_ENV is the literal "production" wherever it appears.
+    for name, svc in sorted(services.items()):
+        env = env_of(svc)
+        if "APP_ENV" not in env:
+            continue
+        if env["APP_ENV"] != LITERAL_PROD:
+            fails.append(
+                f"{name} has APP_ENV={env['APP_ENV']!r}, expected the literal "
+                f"{LITERAL_PROD!r} (an interpolated value trusts the host to "
+                f"announce itself, which is the bug this whole step exists for)"
+            )
+
+    # 4. COOKIE_SECURE is the literal "true" on api.
+    api_env = env_of(services.get("api", {}))
+    if api_env.get("COOKIE_SECURE") != "true":
+        fails.append(
+            f"api has COOKIE_SECURE={api_env.get('COOKIE_SECURE')!r}, expected \"true\""
+        )
+
+    # 5. db and redis must not start under the default profile. In production
+    #    they are RDS and ElastiCache; a local Postgres here would come up empty
+    #    and the gateway would happily use it.
+    for name in ("db", "redis"):
+        svc = services.get(name)
+        if svc is None:
+            continue  # removed entirely is also fine
+        if not svc.get("profiles"):
+            fails.append(f"{name} has no profile, so it starts by default")
+
+    # 6. Every secret-looking variable is a ${VAR} reference, never a literal.
+    for name, svc in sorted(services.items()):
+        for key, value in sorted(env_of(svc).items()):
+            if not (SECRET_RE.match(key) or key in SECRET_NAMES):
+                continue
+            if value == "":
+                continue  # deliberately blanked (e.g. MAX_TURNS_FREE) is not a secret
+            if not VAR_REF_RE.match(value):
+                # Never print the value: this runs in CI logs.
+                fails.append(
+                    f"{name}.{key} is a literal value, not a ${{VAR}} reference "
+                    f"({len(value)} characters)"
+                )
+
+    # 7. Grafana must not be on `edge`. It runs with anonymous Viewer access,
+    #    which is safe ONLY because the sole route to it is the admin-gated
+    #    proxy. On `edge` it would share a network with the public-facing web.
+    graf_nets = set((services.get("grafana", {}).get("networks") or {}).keys())
+    if "edge" in graf_nets:
+        fails.append("grafana is attached to `edge`; it must be reachable only via api")
+
+    return fails
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    path = Path(sys.argv[1])
+    if not path.is_file():
+        sys.exit(f"no such file: {path}")
+
+    fails = check(path)
+    if fails:
+        print(f"\n  {path}: {len(fails)} problem(s)\n")
+        for f in fails:
+            print(f"  FAIL  {f}")
+        print()
+        return 1
+    print(f"  {path}: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -28,3 +28,6 @@ grafana_data/
 .vscode/
 .idea/
 .DS_Store
+# Rendered production compose (scripts/render_deploy_compose.sh). Never committed:
+# it is generated, and a careless render could put secrets in it.
+deploy/

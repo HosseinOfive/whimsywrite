@@ -1,0 +1,150 @@
+# Production differences ONLY. Merged over docker-compose.yml; never used alone.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml config
+#
+# Three rules this file exists to enforce, each of which the base file cannot:
+#
+#  1. `web` is the only service with a host port. Elastic Beanstalk with Compose
+#     disables its own nginx and expects the app to provide the proxy; everything
+#     else is reachable only over the internal networks the base file defines.
+#  2. The instance never builds. Images come from ECR by commit SHA, so what runs
+#     is what CI tested, and a rollback is a tag change.
+#  3. APP_ENV and COOKIE_SECURE are LITERAL here, not interpolated. An
+#     environment that can be set wrongly is an environment that will be: these
+#     two decide whether dev defaults are allowed and whether the session cookie
+#     may travel in clear, and neither should depend on a variable reaching the
+#     instance.
+#
+# `!reset` and `required: false` were both verified on Compose 5.8.1 with
+# `docker compose config` before this file relied on them.
+
+services:
+  web:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-web:${IMAGE_TAG}
+    # The one published port in the whole stack. 80 because the ALB terminates
+    # TLS and forwards plain HTTP to the instance.
+    #
+    # !override, NOT !reset: `!reset` followed by a list discards the list too,
+    # and web silently rendered with no ports at all. A plain list would MERGE,
+    # publishing the dev 3002 as well. Verified both on Compose 5.8.1.
+    ports: !override
+      - "${WEB_HOST_PORT:-80}:3000"
+    environment:
+      APP_ENV: production
+      API_ORIGIN: http://api:8000
+
+  api:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-api:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      # Literal, and the gateway refuses to start if it is ever false here.
+      COOKIE_SECURE: "true"
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      JWT_SECRET: ${JWT_SECRET}
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_started
+        required: false
+
+  story-tools:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-story-tools:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+
+  character-tools:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-character-tools:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      DATABASE_URL: ${DATABASE_URL}
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+
+  knowledge-tools:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-knowledge-tools:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+
+  audio-tools:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-audio-tools:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      REDIS_URL: ${REDIS_URL}
+    depends_on:
+      redis:
+        condition: service_started
+        required: false
+
+  ending-evaluator:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-ending-evaluator:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      # Explicitly empty: the @live turn-limit override must not survive into
+      # production even if the variable is set on the instance. The import-time
+      # guard would refuse anyway; this makes it unreachable rather than caught.
+      MAX_TURNS_FREE: ""
+
+  narrative-director:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-narrative-director:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+
+  world-builder:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-world-builder:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+
+  character-director:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-character-director:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+
+  prometheus:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-prometheus:${IMAGE_TAG}
+    ports: !reset []
+    depends_on:
+      api:
+        condition: service_started
+
+  grafana:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-grafana:${IMAGE_TAG}
+    ports: !reset []
+    environment:
+      # The browser reaches Grafana only through the admin-gated proxy at this
+      # public address; serve_from_sub_path makes Grafana own the prefix.
+      GF_SERVER_ROOT_URL: https://games.hossein.ca/api/admin/grafana/
+
+  # Not started in production (the `localdata` profile is never requested), but
+  # their ports are reset anyway: a host that inherited COMPOSE_PROFILES from a
+  # developer's shell must not be one mistake away from a public Postgres.
+  db:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
