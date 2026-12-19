@@ -28,7 +28,7 @@ Shell is **fish**. Gotcha: an empty variable inside a word deletes the whole wor
 
 Dev users (password `p7testpw`): `p7-free@example.com`, `p7-premium@example.com`, `p7-admin@example.com`.
 
-Ports: api 8000 · web 3001 · Prometheus 9090 · Grafana 3000 · Postgres 5432.
+Ports: api 8000 · **web container 3002** (`WEB_HOST_PORT`) · **HMR `next dev` 3001** · **e2e 3100** · Prometheus 9090 · Grafana 3000 · Postgres 5432. Three web ports because they are three different servers: `docker compose up -d` now runs a containerized `web`, and it deliberately avoids 3001 so host-side HMR keeps the port it has always had.
 
 ## Architecture (decided; don't relitigate without asking)
 

@@ -1,9 +1,11 @@
 services:
   # The Next server. In production this is the ONLY service with a host port:
   # Elastic Beanstalk with Compose disables its own nginx and expects the app to
-  # provide the proxy, and the /api/* rewrite is it. Here it publishes 3001 so a
-  # containerised web and a host-side `npm run dev` can never want the same
-  # port -- HMR development is unaffected by this service existing.
+  # provide the proxy, and the /api/* rewrite is it.
+  #
+  # 3002 by default, not 3001, so a fresh clone needs no trick: `docker compose
+  # up -d` and `cd web; npm run dev -- -p 3001` can both run, and HMR keeps the
+  # port it has had since Phase 3. Ports: web container 3002, HMR 3001, e2e 3100.
   web:
     build:
       context: ./web
@@ -16,7 +18,7 @@ services:
       # components. Same gateway, different lifetime -- see web/Dockerfile.
       - API_ORIGIN=http://api:8000
     ports:
-      - "${WEB_HOST_PORT:-3001}:3000"
+      - "${WEB_HOST_PORT:-3002}:3000"
     depends_on:
       api:
         condition: service_started
@@ -247,7 +249,14 @@ services:
       # this container's address. serve_from_sub_path makes Grafana handle that
       # prefix itself, so the proxy forwards the path rather than rewriting
       # every asset URL in the HTML it returns.
-      - GF_SERVER_ROOT_URL=http://localhost:3001/api/admin/grafana/
+      # Follows WEB_HOST_PORT by nested interpolation (verified on Compose
+      # 5.8.1: inner default, inner override and outer override all render
+      # correctly). Grafana builds EVERY asset URL from its root_url, so a
+      # root_url naming a port the admin is not browsing serves a dashboard
+      # whose CSS and JS are addressed to the wrong place. Overridable as a
+      # whole for production (https://games.hossein.ca/...); a wrong value here
+      # only breaks the admin iframe, visibly.
+      - GF_SERVER_ROOT_URL=${GRAFANA_ROOT_URL:-http://localhost:${WEB_HOST_PORT:-3002}/api/admin/grafana/}
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
       # defaults.ini: "set to true if you want to allow browsers to render
       # Grafana in a <frame>, <iframe>, <embed> or <object>. default is false."
