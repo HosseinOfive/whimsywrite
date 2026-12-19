@@ -10,6 +10,7 @@ import { ApiError } from "@/lib/api/errors";
 import { tierAllows } from "@/lib/tiers";
 import { streamTurn } from "@/lib/api/stream";
 import type { GameDetail, TurnEntry, TurnResult } from "@/lib/api/types";
+import { UNREACHABLE } from "@/lib/copy";
 import { Choices } from "./Choices";
 import { applyStage, Marginalia, type Note } from "./Marginalia";
 import { EndingRule } from "./EndingRule";
@@ -71,7 +72,7 @@ export function PlayClient({
       } catch {
         setPhase("idle");
         setCommitted(null);
-        setNote("StoryForge couldn't be reached. Try again in a moment.");
+        setNote(UNREACHABLE);
       }
     },
     [gameId],
@@ -166,7 +167,7 @@ export function PlayClient({
         } else if (err instanceof ApiError && typeof err.detail === "string") {
           setNote(err.detail); // 502: the gateway's own sentence about the engine
         } else {
-          setNote("StoryForge couldn't be reached. Try again in a moment.");
+          setNote(UNREACHABLE);
         }
       }
     },

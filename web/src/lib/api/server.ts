@@ -1,12 +1,12 @@
 import "server-only";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { AUTH_COOKIE } from "@/lib/auth-cookie";
 import { ApiError } from "./errors";
 
 // Server-to-server: Next talks to the gateway directly, not through its own rewrite.
 // Read at request time, so (unlike rewrites) it can differ per environment without a rebuild.
 const API_ORIGIN = process.env.API_ORIGIN ?? "http://localhost:8000";
-const AUTH_COOKIE = "sf2_token";
 
 /**
  * For server components. Forwards the visitor's cookie to the gateway.

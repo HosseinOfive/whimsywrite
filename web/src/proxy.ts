@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { AUTH_COOKIE } from "@/lib/auth-cookie";
 
 /**
  * UX only, not security: if there's no session cookie at all, redirect before
@@ -7,7 +8,7 @@ import { NextResponse, type NextRequest } from "next/server";
  * into the same redirect. Two layers: fast path here, truth at the gateway.
  */
 export function proxy(req: NextRequest) {
-  if (req.cookies.has("sf2_token")) return NextResponse.next();
+  if (req.cookies.has(AUTH_COOKIE)) return NextResponse.next();
 
   const url = req.nextUrl.clone();
   url.search = `?next=${encodeURIComponent(req.nextUrl.pathname + req.nextUrl.search)}`;

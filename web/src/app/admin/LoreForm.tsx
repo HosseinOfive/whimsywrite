@@ -10,6 +10,7 @@ import { api } from "@/lib/api/client";
 import { ApiError } from "@/lib/api/errors";
 import { fieldErrorsFrom422, type FieldErrors } from "@/lib/api/form-errors";
 import type { Genre, LoreUploaded } from "@/lib/api/types";
+import { UNREACHABLE } from "@/lib/copy";
 
 const TIERS = ["free", "premium", "admin"] as const;
 
@@ -61,7 +62,7 @@ export function LoreForm({ genres }: { genres: Genre[] }) {
       } else if (err instanceof ApiError && err.status === 502) {
         setNote(typeof err.detail === "string" ? err.detail : "The lore library is temporarily unavailable.");
       } else {
-        setNote("StoryForge couldn't be reached. Try again in a moment.");
+        setNote(UNREACHABLE);
       }
     } finally {
       // Unlike the new-game form there is no navigation after this, so the

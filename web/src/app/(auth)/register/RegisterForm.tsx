@@ -6,6 +6,7 @@ import { useState } from "react";
 import { api } from "@/lib/api/client";
 import { ApiError } from "@/lib/api/errors";
 import { fieldErrorsFrom422, type FieldErrors } from "@/lib/api/form-errors";
+import { UNREACHABLE } from "@/lib/copy";
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
 import { FormNote } from "@/components/ui/FormNote";
@@ -52,7 +53,7 @@ export function RegisterForm({ next }: { next: string }) {
       } else if (err instanceof ApiError && err.status === 422) {
         setFields(fieldErrorsFrom422(err));
       } else {
-        setNote("StoryForge couldn't be reached. Try again in a moment.");
+        setNote(UNREACHABLE);
       }
     }
   }

@@ -9,6 +9,7 @@ import { api } from "@/lib/api/client";
 import { ApiError } from "@/lib/api/errors";
 import { fieldErrorsFrom422, type FieldErrors } from "@/lib/api/form-errors";
 import type { GameCreated, Genre } from "@/lib/api/types";
+import { UNREACHABLE } from "@/lib/copy";
 import { GenrePicker } from "./GenrePicker";
 
 export function NewGameForm({ genres }: { genres: Genre[] }) {
@@ -52,7 +53,7 @@ export function NewGameForm({ genres }: { genres: Genre[] }) {
       } else if (err instanceof ApiError && err.status === 422) {
         setFields(fieldErrorsFrom422(err));
       } else {
-        setNote("StoryForge couldn't be reached. Try again in a moment.");
+        setNote(UNREACHABLE);
       }
     }
   }
