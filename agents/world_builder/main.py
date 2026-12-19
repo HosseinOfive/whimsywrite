@@ -9,7 +9,7 @@ from a2a.server.tasks import InMemoryTaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
 
 from agent import WorldInput, run_world
-from excutor import JsonAgentExecutor
+from executor import JsonAgentExecutor
 
 
 logging.basicConfig(level=logging.INFO)
