@@ -1,14 +1,15 @@
 """knowledge_tools — MCP server for lore retrieval (RAG) (port 9002).
 
-Phase 3: backed by an in-memory stub that mimics Pinecone's semantics
-(metadata filter FIRST, then rank). Phase 5 swaps InMemoryLoreStore for a
-Pinecone-backed store; the tool contract below does not change.
+Lore is stored in Pinecone, searched with a metadata filter FIRST and ranked
+second, so a chunk the caller may not read never becomes a candidate. Two stores
+satisfy the LoreStore protocol below: the Pinecone one, and the inert fake the
+end-to-end suite uses. The tool contract does not change between them.
 """
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol
 import hashlib
 
 from openai import AsyncOpenAI
@@ -46,36 +47,27 @@ class LoreChunk(BaseModel):
     tier_required: Tier
 
 
-class InMemoryLoreStore:
-    """Stand-in for Pinecone. Same contract: filter by metadata, then rank."""
+class LoreStore(Protocol):
+    """What search_lore and upload_lore actually require of a store.
 
-    def __init__(self) -> None:
-        self._chunks: list[LoreChunk] = []
+    A Protocol rather than a base class because the two implementations share no
+    code -- one talks to Pinecone, one returns nothing -- and because it is the
+    only honest way to annotate AppContext now that InMemoryLoreStore is gone.
+    The old annotation named a class whose `search` and `add` were SYNCHRONOUS
+    while every store actually held there is awaitable, so the field was not
+    merely stale, it was wrong in a way a type checker would have rejected.
+    """
 
-    def add(self, chunk: LoreChunk) -> None:
-        self._chunks.append(chunk)
-
-    def search(
+    async def search(
         self, query: str, genre: str, allowed_tiers: list[str], top_k: int,
-        user_tier: str = "unknown",
-    ) -> list[str]:
-        # 1. FILTER: chunks the caller isn't allowed to see never become candidates.
-        candidates = [
-            c for c in self._chunks
-            if c.genre == genre and c.tier_required in allowed_tiers
-        ]
-        # 2. RANK: naive keyword overlap. Phase 5 replaces this with vector similarity.
-        words = set(query.lower().split())
-        ranked = sorted(
-            candidates,
-            key=lambda c: len(words & set(c.text.lower().split())),
-            reverse=True,
-        )
-        return [c.text for c in ranked[:top_k]]
+        user_tier: str,
+    ) -> list[str]: ...
+
+    async def add(self, chunk: LoreChunk) -> None: ...
 
 
 class PineconeLoreStore:
-    """Same interface as InMemoryLoreStore. Embedding is an internal detail."""
+    """The real store. Embedding is an internal detail of this class."""
 
     def __init__(self, index, openai_client: AsyncOpenAI):
         self._index = index
@@ -113,19 +105,10 @@ class PineconeLoreStore:
             }],
         )
 
-SEED_LORE = [
-    LoreChunk(genre="cyberpunk", document="corporations", tier_required="free",
-              text="MegaCorp controls most of Neo-Tokyo's power grid and polices its own districts."),
-    LoreChunk(genre="cyberpunk", document="technology", tier_required="free",
-              text="Neural interfaces let netrunners jack into the city's undernet, at the risk of brain burn."),
-    LoreChunk(genre="horror", document="entities", tier_required="premium",
-              text="The Hollow Ones wear the faces of the recently dead and cannot cross salt."),
-]
-
 
 @dataclass
 class AppContext:
-    store: InMemoryLoreStore
+    store: LoreStore
 
 
 @asynccontextmanager
