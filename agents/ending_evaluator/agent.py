@@ -51,6 +51,11 @@ MAX_TURNS: dict[str, int | None] = {
 # independent check at our own trust boundary, since the number reaches us over
 # A2A from another service. Both constants MUST mirror story-tools'
 # PROGRESS_MIN/PROGRESS_MAX -- a known duplication across the service boundary.
+#
+# 12-25 is a DELIBERATE deviation from spec section 6 (which says 5-15), not a
+# testing leftover: at 5-15 a free player's 10-turn story almost always ends on
+# `turn_limit` rather than reaching progress_100. The reasoning lives in full
+# beside story-tools' PROGRESS_MIN/PROGRESS_MAX. Change both or neither.
 MIN_DELTA = 12
 MAX_DELTA = 25
 

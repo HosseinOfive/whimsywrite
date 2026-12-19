@@ -22,10 +22,31 @@ _env_file = next(
 if _env_file:
     load_dotenv(_env_file)
 
-# --- Tunable constants (loosened for testing; spec values in comments) ---
-SEGMENT_WORDS = "60-90 words"      # spec: "150-200 words"
-PROGRESS_MIN = 12                  # spec: 5
-PROGRESS_MAX = 25                  # spec: 15
+# --- Story constants: a DELIBERATE deviation from spec section 6, not a
+# leftover from testing. These are the shipped values; the spec's are not.
+#
+# The spec asks for 150-200-word segments, a progress delta of 5-15, and a
+# 300-400-word ending. Each conflicts with how the story is actually read:
+#
+#   Length. StreamingText reveals at 60 chars/s (DESIGN.md section 8), which is
+#   what makes a segment that arrives whole read as a stream. A 150-200-word
+#   segment is ~1000 chars, so it takes about 17 SECONDS to finish appearing,
+#   and a 300-400-word ending about 35. At 60-90 words a beat lands in ~7s,
+#   which is a pause, not a wait. Raising the reveal rate instead would undo the
+#   effect the paced reveal exists to create.
+#
+#   Delta. At 5-15 the expected climb is 10 per turn, so a free player's
+#   10-turn story reaches ~100 only in the best case and almost always ends on
+#   `turn_limit` instead -- the weaker of the two endings, and the one that
+#   reads as running out of road rather than arriving. 12-25 makes progress_100
+#   the normal outcome and the turn limit the exception.
+#
+# Changing these is a product decision about pacing, not a cleanup task. The
+# bounds are also duplicated in agents/ending_evaluator/agent.py, deliberately:
+# that is the independent check at a service boundary. Change both or neither.
+SEGMENT_WORDS = "60-90 words"      # spec section 6 says 150-200; see above
+PROGRESS_MIN = 12                  # spec section 6 says 5; see above
+PROGRESS_MAX = 25                  # spec section 6 says 15; see above
 STORY_MODEL = "gpt-4o"
 CHEAP_MODEL = "gpt-4o-mini"
 mcp = MCPServer("story-tools")
@@ -229,7 +250,10 @@ async def extract_memory(
 
 # --- generate_ending ---
 
-ENDING_WORDS = "120-180 words"     # spec: "300-400 words" (loosened for testing, like SEGMENT_WORDS)
+# Spec section 6 says 300-400 words; at 60 chars/s that is ~35s of reveal for
+# the one passage a reader most wants to take in at their own pace. Deliberate,
+# like SEGMENT_WORDS above.
+ENDING_WORDS = "120-180 words"
 
 
 class TurnRecord(BaseModel):

@@ -14,15 +14,34 @@ A distributed multi-agent AI storytelling app, built as a portfolio project. Its
 ## Run it
 
 ```fish
-# backend (everything containerized)
+# backend (everything containerized, web included)
 docker compose up -d                      # wait for "Uvicorn running" in: docker compose logs --tail 5 api
 docker compose up -d --build api          # after gateway code changes
 
-# frontend (host, for HMR)
+# APP_ENV is REQUIRED. Every Python service declares ${APP_ENV:?...}, so compose
+# refuses to start without it; .env sets APP_ENV=development.
+# db and redis are behind the `localdata` profile (COMPOSE_PROFILES=localdata in
+# .env), because production uses RDS and ElastiCache.
+COMPOSE_PROFILES=localdata docker compose down   # plain `down` leaves db+redis UP
+
+# frontend (host, for HMR). The CONTAINER serves 3002; 3001 stays free for this.
 cd web; npm run dev -- -p 3001            # http://localhost:3001
 npm run api:types                         # regenerate src/lib/api/schema.d.ts from the gateway's OpenAPI
 npm run build; and npm run start -- -p 3001   # production check (gzip active: SSE must still stream)
+
+# production shape, rendered and asserted (no AWS involved)
+./scripts/render_deploy_compose.sh        # -> deploy/ (gitignored), then checks it
+python3 -I scripts/check_deploy_compose.py deploy/docker-compose.yml
+./scripts/check_fake_guards.sh            # every fail-closed guard, 49 cases
+
+# e2e against the CONTAINERIZED web instead of the suite's own next start
+E2E_BASE_URL=http://127.0.0.1:3002 npm run e2e
 ```
+
+**`npm run e2e` trusts whatever is in `.next`.** It runs `next start`, which serves
+the last build — so after any probe build (say `API_ORIGIN=... npm run build` to
+check where a rewrite points), **rebuild before running the suite** or it tests
+the probe. A stale build is invisible to it: the failure looks like a broken app.
 
 Shell is **fish**. Gotcha: an empty variable inside a word deletes the whole word (`localhost:8000/games/$GID` disappears if `$GID` is empty), so guard against that.
 
@@ -171,5 +190,22 @@ npm run e2e:live   # 1 test, ~27s, REAL SPEND (~$0.014/run). Needs the plain sta
 
 `PROGRESS_Phase8.md` is written, in the style of `PROGRESS_Phase7.md`. Those live **outside** the repo; don't commit them.
 
+### Phase 9 step 1: production shape, locally — **done**
+No AWS yet. What it established, all of which later steps must respect:
+
+- **The allowlist is `{"development", "test"}`, at every layer.** `gateway/config.py`'s `required()` / `required_bool()` hand out a dev default only inside it; outside, the variable must be set or import raises. Errors name the variable and the `APP_ENV` value and **never a secret's value**. `JWT_SECRET` must be ≥32 chars. `REDIS_URL` is required in prod even though the turn lock fails open at runtime, because step 2's daily turn cap counts in Redis.
+- **`COOKIE_SECURE` is strictly parsed** (`true`/`false` only — `yes` refuses to start), defaults to `true` outside dev, and `false` under production refuses to start.
+- **Compose must not answer the guard's question for it.** `${APP_ENV:-development}` was bug J in YAML: it substituted a *permitted* value before the container started, so a host that never set `APP_ENV` disarmed every guard. All nine Python services now use `${APP_ENV:?...}`. **Never reintroduce `:-` here.** The old `check_fake_guards.sh` could not see this because every case ran `docker run`, which bypasses Compose entirely; there is now a section that goes **through Compose** with an `--env-file` lacking `APP_ENV`.
+- **One `DATABASE_URL`**, not five `POSTGRES_*` parts — RDS needs `?sslmode=require` and parts can't express it (asyncpg 0.30 parses and validates it from the DSN).
+- **No `.env` in the runtime path.** `load_dotenv()` is gone from the gateway; `scripts/seed_genres.py` and `create_tables.py` load it explicitly by path. All ten build contexts exclude `.env` / `.env.*`.
+- **`web` is containerized and is the production entry point** (EB with Compose disables its own nginx). `API_ORIGIN` is read **twice, with two lifetimes**: the `/api/*` rewrite destination is baked into `.next/routes-manifest.json` at **build** time, so it is a build ARG; `src/lib/api/server.ts` reads it at **runtime**. Both default to `http://api:8000`. Standalone output excludes `.next/static` and `public/` — they are copied in explicitly. `server.js` binds `HOSTNAME`, which Docker sets to the container id, so the image sets `HOSTNAME=0.0.0.0`.
+- **Three networks, in the base file so dev runs the same topology.** `edge` (web, api) · `backend` (api, 4 agents, 4 MCP servers, db, redis, prometheus) · `monitoring` (prometheus, grafana, api — **nothing else**). Prometheus scrapes over `backend`: putting the tool servers on `monitoring` would let any of them reach an anonymous-Viewer Grafana.
+- **Prometheus and Grafana config lives in images**, not bind mounts — an EB bundle carries only the compose file, and a bind mount of a missing path yields an empty file rather than an error. Only `/var/lib/grafana` stays a volume; that is state.
+- **`docker-compose.prod.yml` holds only differences.** `ports: !override` for web (**`!reset` followed by a list discards the list too**, which rendered web with no ports at all) and `!reset []` elsewhere; `build: !reset null` plus `${ECR_REGISTRY}/sf2-<svc>:${IMAGE_TAG}`; **literal** `APP_ENV: production` and `COOKIE_SECURE: "true"`.
+- **`scripts/render_deploy_compose.sh` must keep `--no-interpolate`.** Without it the render bakes the real secrets into a file that then gets zipped and uploaded. `scripts/check_deploy_compose.py` asserts ten rules against the rendered artefact itself (including that **web publishes something**, defaulting to 80 for the ALB) and that `.env.example` documents every `${VAR}`. Every rule has a proven mutant.
+- **`npm run e2e` has two targets now**: its own `next start` on 3100, and `E2E_BASE_URL=http://127.0.0.1:3002` against the container. Run both — the container is what production deploys, and only the second exercises the Dockerfile, the standalone output and the non-root user.
+
 ## Out of scope for Phase 8 (Phase 9 or the backlog)
-AWS deploy at games.hossein.ca, alerting rules, removing published ports, deleting the `p7-*` users, `.env.example` (add `COOKIE_SECURE`), a dark "candlelight" theme, token-level streaming through A2A, and a Redis JWT denylist for instant logout.
+AWS deploy at games.hossein.ca, alerting rules, deleting the `p7-*` users, a dark "candlelight" theme, token-level streaming through A2A, and a Redis JWT denylist for instant logout. (Phase 9 step 1 did the published ports and `.env.example`.)
+
+**Not on the backlog, and deliberately so:** "restore the spec's story constants". `SEGMENT_WORDS` 60–90, delta 12–25 and `ENDING_WORDS` 120–180 are the shipped values, not loosened test values. At the 60 chars/s reveal a 150–200-word segment takes ~17s to finish appearing and a 300–400-word ending ~35s, and at a delta of 5–15 a free 10-turn story almost always ends on `turn_limit` before reaching progress 100. The full reasoning is beside the constants in `mcp_servers/story_tools/main.py`. Changing them is a product decision about pacing, not a cleanup.
