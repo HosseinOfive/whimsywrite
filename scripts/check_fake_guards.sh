@@ -173,6 +173,74 @@ config_case OK_BOOTS "dev, nothing set (defaults)" \
     -e APP_ENV=development
 
 echo
+echo "APP_ENV reaches the container - through COMPOSE, not docker run"
+echo "--------------------------------------------------------------------------------"
+#
+# The case every section above STILL cannot see. Those run `docker run`, which
+# passes exactly the variables named on its command line -- so "APP_ENV unset"
+# there means what it says. A deployment does not use `docker run`. It uses
+# Compose, and `APP_ENV=${APP_ENV:-development}` meant Compose substituted a
+# PERMITTED value before the container ever started. Every guard above would
+# have passed, on an image that was about to serve canned fiction in production.
+#
+# So this section asserts on Compose's own refusal, with an env file that lacks
+# APP_ENV. Nothing is started: `config` interpolates and renders, which is where
+# the substitution either happens or is refused.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP_ENV="$(mktemp)"
+trap 'rm -f "${TMP_ENV}"' EXIT
+
+# compose_case <expect:refuse|allow> <label> <env-file-contents> [extra compose args...]
+compose_case() {
+  local expect="$1" label="$2" contents="$3"
+  shift 3
+  # %b, not %s: with %s the `\n` in a case's contents stays two literal
+  # characters, so "APP_ENV=" (empty) became APP_ENV='\n' -- a NON-empty value
+  # that sailed past :? and reported a false failure. Compose does refuse an
+  # empty value; the test was what was broken.
+  printf '%b' "${contents}" > "${TMP_ENV}"
+
+  local out rc
+  out="$(cd "${REPO_ROOT}" && docker compose --env-file "${TMP_ENV}" \
+      -f docker-compose.yml "$@" config -q 2>&1)"
+  rc=$?
+
+  # Discriminate on OUR message, which we put in the :? ourselves -- not on
+  # "compose exited non-zero", which it also does for a typo in this file.
+  local refused="no"
+  if [[ "${rc}" -ne 0 ]] \
+     && grep -qF "required variable APP_ENV is missing a value" <<<"${out}" \
+     && grep -qF "APP_ENV must be set (development, test or production)" <<<"${out}"
+  then refused="yes"; fi
+
+  local want="no"
+  if [[ "${expect}" == "refuse" ]]; then want="yes"; fi
+
+  if [[ "${refused}" == "${want}" ]]; then
+    printf '  \033[32mPASS\033[0m  %-58s (%s, rc=%s)\n' "${label}" "${expect}" "${rc}"
+    PASS=$((PASS + 1))
+  else
+    printf '  \033[31mFAIL\033[0m  %-58s (wanted %s, rc=%s)\n' "${label}" "${expect}" "${rc}"
+    printf '        last lines:\n'
+    tail -4 <<<"${out}" | sed 's/^/        | /'
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# The deployment that forgets the variable entirely: EB environment properties
+# not yet filled in, a fresh ECS task definition, an unfinished k8s manifest.
+compose_case refuse "env file with no APP_ENV at all" ""
+# Present but empty -- `:?` must treat that as missing, not as a value.
+compose_case refuse "APP_ENV= (declared, empty)"      "APP_ENV=\n"
+# A near miss. The allowlist is exact; this must not be waved through here
+# either, though it is the Python guards that decide it is not development.
+compose_case allow  "APP_ENV=staging (compose renders; Python refuses)" "APP_ENV=staging\n"
+compose_case allow  "APP_ENV=development"             "APP_ENV=development\n"
+# The e2e override must still pin test on the faked services, with the base
+# file's :? satisfied from the environment like any other value.
+compose_case allow  "APP_ENV=test + e2e override"     "APP_ENV=test\n" -f docker-compose.e2e.yml
+
+echo
 echo "--------------------------------------------------------------------------------"
 printf '  %d passed, %d failed\n\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

@@ -17,11 +17,21 @@ services:
   story-tools:
     build: ./mcp_servers/story_tools
     environment:
-      # APP_ENV must REACH the container or the import-time guard below is
-      # decoration: it compares against "production", and an undeclared var
-      # defaults to "development" inside the image, so the guard could never
-      # fire no matter how the stack was deployed.
-      - APP_ENV=${APP_ENV:-development}
+      # :? not :-, and this is the whole point. APP_ENV must REACH the container
+      # or the import-time guard is decoration -- but `${APP_ENV:-development}`
+      # re-opened the hole one layer up: Compose substituted a PERMITTED value
+      # before the container started, so a deployment that never set APP_ENV
+      # handed the guard the one answer that disarms it. That is Phase 8's bug J
+      # moved from Python into YAML, and check_fake_guards.sh could not see it
+      # because every case ran `docker run`, never Compose.
+      #
+      # `:?` makes `docker compose up` refuse instead. Declared on all nine
+      # Python services, including the four that do not read APP_ENV yet
+      # (character-tools and three agents): the rendered compose file is then a
+      # complete statement of which environment the stack believes it is in, and
+      # a guard added to any of them later is armed on the day it lands rather
+      # than on the day someone remembers this file.
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
     ports:
@@ -29,6 +39,7 @@ services:
   character-tools:
     build: ./mcp_servers/character_tools
     environment:
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/storyforge
     ports:
       - "9003:9003"
@@ -42,7 +53,7 @@ services:
       - "9002:9002"
     environment:
       # Arms the FAKE_LLM guard; see story-tools.
-      - APP_ENV=${APP_ENV:-development}
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - PINECONE_API_KEY=${PINECONE_API_KEY}
@@ -58,9 +69,8 @@ services:
       # the container saw no APP_ENV, correctly read that as production, and set
       # Secure on the session cookie -- which a browser then drops over plain
       # http://localhost, breaking dev login while the gateway booted happily.
-      # Commit 2 replaces every :- with :? so a missing value cannot be papered
-      # over anywhere; this stays in the same shape as its four siblings for now.
-      - APP_ENV=${APP_ENV:-development}
+      # See story-tools for why this is :? and not :-.
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       - PROMETHEUS_DISABLE_CREATED_SERIES=True
       # One DSN, not five parts: RDS needs ?sslmode=require in step 4, and the
       # parts cannot express it. Same variable character-tools already uses.
@@ -109,7 +119,7 @@ services:
     build: ./mcp_servers/audio_tools
     environment:
       # Arms the FAKE_LLM guard; see story-tools.
-      - APP_ENV=${APP_ENV:-development}
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
@@ -125,7 +135,7 @@ services:
       - "8004:8004"
     environment:
       # Arms the MAX_TURNS_FREE guard; see story-tools.
-      - APP_ENV=${APP_ENV:-development}
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       # The @live smoke test's turn-limit override. Declared here (empty
       # when unset) because `MAX_TURNS_FREE=2 docker compose up` sets it
       # for the compose CLI, NOT inside the container.
@@ -147,6 +157,7 @@ services:
     ports:
       - "8003:8003"
     environment:
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       - STORY_TOOLS_URL=http://story-tools:9001/mcp
       - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
       - A2A_PUBLIC_URL=http://narrative-director:8003
@@ -170,6 +181,7 @@ services:
     ports:
       - "8001:8001"
     environment:
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
       - A2A_PUBLIC_URL=http://world-builder:8001
     depends_on:
@@ -185,6 +197,7 @@ services:
     ports:
       - "8002:8002"
     environment:
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       - STORY_TOOLS_URL=http://story-tools:9001/mcp
       - CHARACTER_TOOLS_URL=http://character-tools:9003/mcp
       - A2A_PUBLIC_URL=http://character-director:8002
