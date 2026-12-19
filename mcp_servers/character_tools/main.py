@@ -19,6 +19,8 @@ from pydantic import BaseModel
 
 # Walk up from this file looking for a .env (local dev). In Docker there is
 # none: compose injects the variables, so this finds nothing and does nothing.
+# (.dockerignore now excludes .env from every build context, which is what makes
+# "there is none" a guarantee rather than an observation.)
 _env_file = next(
     (p / ".env" for p in Path(__file__).resolve().parents if (p / ".env").exists()),
     None,
@@ -26,10 +28,13 @@ _env_file = next(
 if _env_file:
     load_dotenv(_env_file)
 
-# Docker passes DATABASE_URL directly; locally we build it from .env.
-DATABASE_URL = os.getenv("DATABASE_URL") or (
-    f"postgresql://postgres:{os.getenv('POSTGRES_PASSWORD')}@localhost:5432/storyforge"
-)
+# One DSN, required. The f-string fallback this replaced interpolated
+# os.getenv('POSTGRES_PASSWORD') -- which is None when unset, so an
+# unconfigured deploy dialled `postgres:None@localhost` and failed with a
+# connection error that said nothing about the real cause.
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    raise RuntimeError("DATABASE_URL is not set; refusing to start.")
 
 
 class Character(BaseModel):

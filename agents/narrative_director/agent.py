@@ -20,7 +20,28 @@ TRUSTED_PARAMS = {"user_tier", "genre", "game_id"}  # who/where: only code may s
 CODE_CONTROLLED = TRUSTED_PARAMS | {"top_k"}        # everything the model must not see or set
 
 logger = logging.getLogger("narrative_director")
-openai_client = AsyncOpenAI()   # module-level, created once; reads OPENAI_API_KEY
+
+_openai_client: AsyncOpenAI | None = None
+
+
+def planner_client() -> AsyncOpenAI:
+    """The planner's OpenAI client, built once on first use.
+
+    Lazy, not module-level, because AsyncOpenAI() RAISES OpenAIError at
+    construction when OPENAI_API_KEY is missing or empty (openai 2.43: the empty
+    string is treated exactly like absent, it does not defer to request time).
+    At module scope that turns an absent credential into a boot failure for the
+    whole agent -- which contradicts what run_narrative promises, that lore
+    planning is best-effort and a failure still writes the scene. Built here, the
+    same absence becomes one caught planning failure, as intended.
+
+    That is also what lets the end-to-end stack blank the key: see
+    docker-compose.e2e.yml.
+    """
+    global _openai_client
+    if _openai_client is None:
+        _openai_client = AsyncOpenAI()
+    return _openai_client
 
 Tier = Literal["free", "premium", "admin"]
 
@@ -111,7 +132,7 @@ async def gather_lore(req: NarrativeInput) -> list[str]:
         ]
 
         for _ in range(MAX_ROUNDS):
-            resp = await openai_client.chat.completions.create(
+            resp = await planner_client().chat.completions.create(
                 model=PLANNER_MODEL, messages=messages, tools=tools,
             )
             msg = resp.choices[0].message

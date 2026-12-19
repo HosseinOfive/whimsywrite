@@ -16,7 +16,7 @@ logging.basicConfig(level=logging.INFO)
 
 A2A_HOST = os.getenv("A2A_HOST", "127.0.0.1")
 A2A_PORT = int(os.getenv("A2A_PORT", 8001))
-PUBLIC_URL = os.getenv("A2A_PUBLIC_URL", "127.0.0.1:8001")
+PUBLIC_URL = os.getenv("A2A_PUBLIC_URL", f"http://127.0.0.1:{A2A_PORT}")
 
 
 skill = AgentSkill(

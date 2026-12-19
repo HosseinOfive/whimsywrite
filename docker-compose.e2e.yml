@@ -36,3 +36,20 @@ services:
       - APP_ENV=test
       - FAKE_LLM=1
       - OPENAI_API_KEY=
+
+  # The one LLM call that is NOT behind the fake. The fake lives in the MCP tool
+  # bodies, but narrative-director's lore planner calls gpt-4o-mini from the
+  # AGENT, a layer above -- so a "free" run was quietly buying up to MAX_ROUNDS
+  # completions per turn, and neither sf2_llm_cost_usd_total nor
+  # sf2_fake_llm_calls_total could see it: both live in mcp_servers/.
+  #
+  # Blanked, not omitted, because compose merges `environment` by key: leaving it
+  # out would inherit the real key from docker-compose.yml and prove nothing.
+  # Blanking works only because agent.py builds its client lazily -- openai 2.43
+  # raises OpenAIError at CONSTRUCTION for an empty key exactly as for a missing
+  # one, so a module-level client would stop the agent from booting at all.
+  # Lazily, the same absence is one caught planning failure and the scene is
+  # still written from baseline lore, which is what the suite then proves.
+  narrative-director:
+    environment:
+      - OPENAI_API_KEY=

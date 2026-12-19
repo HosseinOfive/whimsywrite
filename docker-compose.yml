@@ -53,9 +53,18 @@ services:
     ports:
       - "8000:8000"
     environment:
+      # The gateway now reads APP_ENV too: it decides whether a dev default is
+      # allowed at all, and whether COOKIE_SECURE may be false. Without this line
+      # the container saw no APP_ENV, correctly read that as production, and set
+      # Secure on the session cookie -- which a browser then drops over plain
+      # http://localhost, breaking dev login while the gateway booted happily.
+      # Commit 2 replaces every :- with :? so a missing value cannot be papered
+      # over anywhere; this stays in the same shape as its four siblings for now.
+      - APP_ENV=${APP_ENV:-development}
       - PROMETHEUS_DISABLE_CREATED_SERIES=True
-      - POSTGRES_HOST=db
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      # One DSN, not five parts: RDS needs ?sslmode=require in step 4, and the
+      # parts cannot express it. Same variable character-tools already uses.
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/storyforge
       - JWT_SECRET=${JWT_SECRET}
       - JWT_EXPIRY_HOURS=${JWT_EXPIRY_HOURS}
       - AUDIO_TOOLS_URL=http://audio-tools:9004/mcp
@@ -141,6 +150,11 @@ services:
       - STORY_TOOLS_URL=http://story-tools:9001/mcp
       - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
       - A2A_PUBLIC_URL=http://narrative-director:8003
+      # NOT dead. agent.py's lore planner (gpt-4o-mini, up to MAX_ROUNDS calls
+      # per turn) reads this IMPLICITLY, via AsyncOpenAI() with no arguments --
+      # which is why grepping agents/ for os.getenv/os.environ finds nothing and
+      # a Phase 9 survey wrongly called it unused. Removing it would not error:
+      # run_narrative catches the failure and silently drops agentic retrieval.
       - OPENAI_API_KEY=${OPENAI_API_KEY}
     depends_on:
       - story-tools

@@ -4,7 +4,7 @@ from typing import  Literal
 from mcp import Client
 from pydantic import BaseModel
 
-KNOWLEDGE_TOOLS_URL = os.getenv("KNOWLEDGE_TOOLS_URL", "http://localhost:9000/mcp")
+KNOWLEDGE_TOOLS_URL = os.getenv("KNOWLEDGE_TOOLS_URL", "http://127.0.0.1:9002/mcp")
 LORE_TOP_K = 3
 RECENT_FACTS = 3
 

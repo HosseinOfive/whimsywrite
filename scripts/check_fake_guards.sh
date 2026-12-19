@@ -87,6 +87,92 @@ run_case allow  "${img}" "no MAX_TURNS_FREE, APP_ENV unset"
 run_case allow  "${img}" "no MAX_TURNS_FREE, APP_ENV=production"  -e APP_ENV=production
 
 echo
+echo "Gateway configuration guards - fail-closed secrets"
+echo "--------------------------------------------------------------------------------"
+#
+# These cases import gateway.config, which is where the guard lives (it resolves
+# the whole environment at import time and raises before the app object exists).
+# They do NOT run uvicorn: the gateway's lifespan opens a Postgres pool, so a
+# full boot needs the stack up, and a case that failed for want of a database
+# would be the "the container died" test this script exists to avoid.
+#
+# Each case therefore discriminates on a substring of the guard's OWN message
+# that names the variable and the specific rule broken -- not on "refusing to
+# start", and not on the exit code alone.
+#
+# `python -I` so no inherited PYTHONPATH or user site dir can influence the
+# import. -I also implies -P (cwd is NOT prepended to sys.path), so /app is added
+# back explicitly -- without that every case fails with ModuleNotFoundError
+# instead of the guard, and the two OK_BOOTS cases would report a false failure.
+GOOD_DSN="postgresql://postgres:pw@db:5432/storyforge"
+GOOD_REDIS="redis://:pw@redis:6379/0"
+GOOD_JWT="0123456789abcdef0123456789abcdef"   # exactly 32 chars: the floor, not a real secret
+SHORT_JWT="tooshort"
+
+# config_case <expect-substring> <label> [-e VAR=VAL ...]
+#   expect-substring: text that MUST appear in the output.
+#     Use OK_BOOTS to assert the opposite -- that config resolved cleanly.
+config_case() {
+  local expect="$1" label="$2"
+  shift 2
+
+  local out rc
+  out="$(timeout "${BOOT_TIMEOUT}" docker run --rm "$@" sf2_prototype-api \
+      python -I -c 'import sys; sys.path.insert(0, "/app")
+from gateway.config import settings
+print("CONFIG_OK", settings.COOKIE_SECURE)' 2>&1)"
+  rc=$?
+
+  local ok="no"
+  if [[ "${expect}" == "OK_BOOTS" ]]; then
+    # A clean resolve: the marker printed AND the process exited 0.
+    if [[ "${rc}" -eq 0 ]] && grep -q "CONFIG_OK" <<<"${out}"; then ok="yes"; fi
+  else
+    # A refusal: the guard's own wording, AND a non-zero exit, AND no marker.
+    if [[ "${rc}" -ne 0 ]] && grep -qF -- "${expect}" <<<"${out}" \
+       && ! grep -q "CONFIG_OK" <<<"${out}"; then ok="yes"; fi
+  fi
+
+  if [[ "${ok}" == "yes" ]]; then
+    printf '  \033[32mPASS\033[0m  %-58s (rc=%s)\n' "${label}" "${rc}"
+    PASS=$((PASS + 1))
+  else
+    printf '  \033[31mFAIL\033[0m  %-58s (rc=%s, wanted %s)\n' "${label}" "${rc}" "${expect}"
+    printf '        last lines:\n'
+    tail -4 <<<"${out}" | sed 's/^/        | /'
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# Everything a production gateway needs, so each case below removes exactly one
+# thing and the failure can only be attributed to that one thing.
+PROD_ENV=(-e APP_ENV=production -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}")
+
+config_case "JWT_SECRET is not set"      "prod, JWT_SECRET unset" \
+    "${PROD_ENV[@]}"
+config_case "shorter than the required 32 characters" "prod, JWT_SECRET too short" \
+    "${PROD_ENV[@]}" -e "JWT_SECRET=${SHORT_JWT}"
+config_case "COOKIE_SECURE=false is not permitted"    "prod, COOKIE_SECURE=false" \
+    "${PROD_ENV[@]}" -e "JWT_SECRET=${GOOD_JWT}" -e COOKIE_SECURE=false
+config_case "COOKIE_SECURE='yes' is not 'true' or 'false'" "prod, COOKIE_SECURE=yes (strict parse)" \
+    "${PROD_ENV[@]}" -e "JWT_SECRET=${GOOD_JWT}" -e COOKIE_SECURE=yes
+config_case "DATABASE_URL is not set"    "prod, DATABASE_URL unset" \
+    -e APP_ENV=production -e "REDIS_URL=${GOOD_REDIS}" -e "JWT_SECRET=${GOOD_JWT}"
+config_case "REDIS_URL is not set"       "prod, REDIS_URL unset" \
+    -e APP_ENV=production -e "DATABASE_URL=${GOOD_DSN}" -e "JWT_SECRET=${GOOD_JWT}"
+
+# An unset APP_ENV is production. Same expectation, different route to it.
+config_case "JWT_SECRET is not set"      "APP_ENV unset, JWT_SECRET unset" \
+    -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}"
+
+# Fail-closed must not break a normal start. These two are the regression test
+# for the guards themselves.
+config_case OK_BOOTS "prod, everything set"  \
+    "${PROD_ENV[@]}" -e "JWT_SECRET=${GOOD_JWT}"
+config_case OK_BOOTS "dev, nothing set (defaults)" \
+    -e APP_ENV=development
+
+echo
 echo "--------------------------------------------------------------------------------"
 printf '  %d passed, %d failed\n\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

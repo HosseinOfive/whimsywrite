@@ -1,0 +1,21 @@
+# Created before web/Dockerfile (commit 3) on purpose: web/.gitignore excludes
+# .env*, so a web/.env.local is untracked AND invisible to git, and the first
+# `COPY . .` would bake it into a published image with nothing to notice it.
+.env
+.env.*
+!.env.example
+
+# Build inputs the image rebuilds itself. Copying node_modules from the host
+# would also ship the host's platform-specific binaries into a linux image.
+node_modules
+.next
+out
+build
+
+# Test and tooling output: never part of a runtime image.
+test-results
+playwright-report
+blob-report
+playwright/.cache
+coverage
+*.tsbuildinfo

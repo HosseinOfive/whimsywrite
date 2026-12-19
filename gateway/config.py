@@ -1,27 +1,113 @@
+"""Gateway configuration, resolved once at import time and fail-closed.
+
+Two rules, both learned from Phase 8's bugs I and J:
+
+1. The environment allowlist is {"development", "test"}. Every other APP_ENV
+   value -- missing, empty, misspelled, "staging", "prod" -- counts as
+   production. A guard keyed on `== "production"` trusts every host to announce
+   itself, and the host that forgets to (Elastic Beanstalk, a fresh ECS task
+   definition, an unfinished k8s manifest) is exactly the one at risk.
+
+2. A dev default is a convenience for development, never a fallback for
+   production. Outside the allowlist a required variable must be set, or the
+   process refuses to start. `dev_secret_change_me` sitting in a public repo is
+   an admin token anyone can sign; it must be impossible to deploy.
+
+There is deliberately no load_dotenv() here. A .env reaching an image would
+silently re-supply every dev default and defeat rule 2, so the file is excluded
+from all nine build contexts (.dockerignore) AND never read by the runtime.
+Host-side scripts that want .env load it explicitly themselves; see
+scripts/seed_genres.py.
+"""
 import os
-from dotenv import load_dotenv
-load_dotenv()
+
+_DEV_ENVS = frozenset({"development", "test"})
+
+# No default. An unset APP_ENV must not resolve to a permitted value -- that is
+# bug J, and compose re-opened it one layer up with ${APP_ENV:-development}.
+APP_ENV = os.getenv("APP_ENV", "")
+IS_DEV = APP_ENV in _DEV_ENVS
+
+
+def _env_label() -> str:
+    return APP_ENV or "<unset>"
+
+
+def required(name: str, dev_default: str, *, min_length: int = 0) -> str:
+    """The variable, or `dev_default` under development/test. Otherwise refuse.
+
+    Never interpolates the VALUE into the error: these are secrets, and a
+    RuntimeError goes to the container logs, which are not a secret store.
+    """
+    value = os.getenv(name) or ""
+    if not value:
+        if IS_DEV:
+            return dev_default
+        raise RuntimeError(
+            f"{name} is not set and APP_ENV={_env_label()} is not one of "
+            f"{sorted(_DEV_ENVS)}; refusing to start."
+        )
+    if len(value) < min_length and not IS_DEV:
+        raise RuntimeError(
+            f"{name} is shorter than the required {min_length} characters "
+            f"(APP_ENV={_env_label()}); refusing to start."
+        )
+    return value
+
+
+def required_bool(name: str, *, dev_default: bool, prod_value: bool) -> bool:
+    """Strictly `true` or `false`. In production it must be `prod_value`.
+
+    Strict because the quiet failure is the dangerous one: COOKIE_SECURE=yes
+    parsed by truthiness is True, parsed by `== "true"` is False, and the second
+    reading ships the session cookie over plain HTTP. A value we cannot read is
+    an error, not a guess.
+    """
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        if IS_DEV:
+            return dev_default
+        return prod_value
+    if raw not in ("true", "false"):
+        raise RuntimeError(
+            f"{name}={raw!r} is not 'true' or 'false' (APP_ENV={_env_label()}); "
+            f"refusing to start."
+        )
+    parsed = raw == "true"
+    if not IS_DEV and parsed is not prod_value:
+        raise RuntimeError(
+            f"{name}={raw} is not permitted when APP_ENV={_env_label()} "
+            f"(it must be {str(prod_value).lower()}); refusing to start."
+        )
+    return parsed
+
 
 class Settings:
-    POSTGRES_USER = os.getenv("POSTGRES_USER", "postgres")
-    POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
-    POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
-    POSTGRES_DB = os.getenv("POSTGRES_DB", "storyforge")
+    # One DSN, not five parts. RDS needs ?sslmode=require in step 4, and parts
+    # cannot express it. asyncpg 0.30 parses sslmode from the DSN and validates
+    # it (a bad value raises ClientConfigurationError before any connection).
+    DATABASE_URL = required(
+        "DATABASE_URL",
+        "postgresql://postgres:storyforge_dev_pw_2026@localhost:5432/storyforge",
+    )
 
     JWT_EXPIRY_HOURS = int(os.getenv("JWT_EXPIRY_HOURS", "24"))
-    JWT_SECRET = os.getenv("JWT_SECRET", "dev_secret_change_me")
-    POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "storyforge_dev_pw_2026")
-    STORY_TOOLS_URL = os.getenv("STORY_TOOLS_URL", "http://127.0.0.1:9001/mcp")
-    CHARACTER_TOOLS_URL = os.getenv("CHARACTER_TOOLS_URL", "http://127.0.0.1:9003/mcp")
+    # 32 chars is the floor for HS256: the secret IS the key, and a short one is
+    # brute-forceable offline from any single token the holder already has.
+    JWT_SECRET = required("JWT_SECRET", "dev_secret_change_me", min_length=32)
+
+    # Required in production even though the turn lock fails OPEN at runtime by
+    # design: the global daily turn cap (step 2) counts in Redis, and a spend
+    # guard that fails open is not a guard. Config must be present; whether a
+    # given call tolerates Redis being down stays a per-feature decision.
+    REDIS_URL = required("REDIS_URL", "redis://localhost:6379/0")
+
     KNOWLEDGE_TOOLS_URL = os.getenv("KNOWLEDGE_TOOLS_URL", "http://127.0.0.1:9002/mcp")
     AUDIO_TOOLS_URL = os.getenv("AUDIO_TOOLS_URL", "http://127.0.0.1:9004/mcp")
     WORLD_BUILDER_URL = os.getenv("WORLD_BUILDER_URL", "http://127.0.0.1:8001")
     NARRATIVE_DIRECTOR_URL = os.getenv("NARRATIVE_DIRECTOR_URL", "http://127.0.0.1:8003")
     ENDING_EVALUATOR_URL = os.getenv("ENDING_EVALUATOR_URL", "http://127.0.0.1:8004")
     CHARACTER_DIRECTOR_URL = os.getenv("CHARACTER_DIRECTOR_URL", "http://127.0.0.1:8002")
-    # Not published to the host, so this default only matters for host-side runs,
-    # where it fails -> the turn lock fails open (by design).
-    REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
     # Grafana is never exposed to the browser directly: it is reached only through
     # the admin-gated proxy in routers/admin.py. GRAFANA_SUBPATH must equal the
@@ -29,9 +115,11 @@ class Settings:
     # serve_from_sub_path=true and therefore expects that prefix on every request.
     GRAFANA_URL = os.getenv("GRAFANA_URL", "http://grafana:3000")
     GRAFANA_SUBPATH = "/api/admin/grafana"
-    COOKIE_SECURE: bool = False  # True in production: cookie is only sent over HTTPS
-    @property
-    def database_url(self):
-        return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+
+    # The cookie carries the session. Over plain HTTP it is readable in transit,
+    # so production may not turn this off: COOKIE_SECURE=false there refuses to
+    # start rather than quietly downgrading every visitor's session.
+    COOKIE_SECURE = required_bool("COOKIE_SECURE", dev_default=False, prod_value=True)
+
 
 settings = Settings()

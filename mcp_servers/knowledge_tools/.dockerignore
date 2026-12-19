@@ -1,3 +1,11 @@
 venv/
 __pycache__/
 test_client.py
+
+# A secret must never be baked into an image. The gateway copies its whole build
+# context (COPY . ./gateway) and web/ will too, so an untracked .env here would
+# ride along and silently re-supply the dev defaults that gateway/config.py
+# exists to refuse outside development.
+.env
+.env.*
+!.env.example

@@ -8,10 +8,19 @@ re-run. We guard each insert with an existence check instead -- same
 spirit as create_tables.py's "IF NOT EXISTS".
 """
 import asyncio
+from pathlib import Path
 
 import asyncpg
+from dotenv import load_dotenv
 
-from gateway.config import settings
+# This is a HOST-SIDE script, and gateway.config no longer reads .env itself --
+# a .env reaching an image would re-supply every dev default and defeat the
+# fail-closed defaults there. So the script that genuinely wants .env loads it,
+# explicitly and by path. It must happen BEFORE the import below, because
+# gateway.config resolves the whole environment at import time.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+from gateway.config import settings  # noqa: E402  (must follow load_dotenv)
 
 # Spec Section 5: fantasy + cyberpunk are free, horror is premium.
 GENRES = [
@@ -34,10 +43,10 @@ GENRES = [
 
 
 async def main():
-    # settings.database_url is the single source of truth for the DSN --
-    # the same one your gateway and create_tables.py logic resolve to.
+    # settings.DATABASE_URL is the single source of truth for the DSN --
+    # one variable, the same one the gateway and create_tables.py read.
     # Reusing it means there's ONE place the connection string is defined.
-    conn = await asyncpg.connect(settings.database_url)
+    conn = await asyncpg.connect(settings.DATABASE_URL)
     try:
         for genre in GENRES:
             # Has this genre already been seeded? ($1 is parameterized --

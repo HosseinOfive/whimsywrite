@@ -7,15 +7,27 @@ Usage (from project root, with gateway venv active):
 """
 import asyncio
 import os
-import asyncpg
+from pathlib import Path
+from urllib.parse import urlsplit
 
-# Read the database connection details from the environment.
-# Falls back to the local Docker Postgres defaults if not set.
-DB_USER = os.getenv("POSTGRES_USER", "postgres")
-DB_PASSWORD = os.getenv("POSTGRES_PASSWORD", "storyforge_dev_pw_2026")
-DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
-DB_PORT = os.getenv("POSTGRES_PORT", "5432")
-DB_NAME = os.getenv("POSTGRES_DB", "storyforge")
+import asyncpg
+from dotenv import load_dotenv
+
+# A host-side script, so it loads .env explicitly and by path. The gateway no
+# longer does: a .env reaching an image would re-supply the dev defaults that
+# gateway/config.py exists to refuse.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+# One DSN, not five parts -- the same variable the gateway and character-tools
+# read. The hard-coded dev password this replaced was a credential in the repo
+# that a mis-set environment would silently fall back to.
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    raise SystemExit(
+        "DATABASE_URL is not set. Put it in .env, or pass it on the command line:\n"
+        "  DATABASE_URL=postgresql://postgres:PASSWORD@localhost:5432/storyforge \\\n"
+        "    python scripts/create_tables.py"
+    )
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -80,14 +92,10 @@ ALTER TABLE games ADD COLUMN IF NOT EXISTS ending_type VARCHAR(20);
 """
 
 async def main():
-    conn = await asyncpg.connect(
-        user=DB_USER,
-        password=DB_PASSWORD,
-        host=DB_HOST,
-        port=DB_PORT,
-        database=DB_NAME,
-    )
-    print(f"Connected to {DB_NAME} at {DB_HOST}:{DB_PORT}")
+    conn = await asyncpg.connect(DATABASE_URL)
+    # Host and database only. Never print the DSN itself: it carries the password.
+    target = urlsplit(DATABASE_URL)
+    print(f"Connected to {target.path.lstrip('/')} at {target.hostname}:{target.port}")
     try:
         await conn.execute(SCHEMA)
         print("Schema created (or already existed). All six tables are ready.")
