@@ -35,7 +35,7 @@ skill = AgentSkill(
 
 agent_card = AgentCard(
     name="Character Director",
-    description="StoryForge agent that keeps the story's world facts and characters consistent across turns.",
+    description="WhimsyWrite agent that keeps the story's world facts and characters consistent across turns.",
     version="0.1.0",
     default_input_modes=["application/json"],
     default_output_modes=["application/json"],

@@ -35,7 +35,7 @@ skill = AgentSkill(
 
 agent_card = AgentCard(
     name="Ending Evaluator",
-    description="StoryForge agent that decides when a story ends and writes its ending.",
+    description="WhimsyWrite agent that decides when a story ends and writes its ending.",
     version="0.1.0",
     default_input_modes=["application/json"],
     default_output_modes=["application/json"],

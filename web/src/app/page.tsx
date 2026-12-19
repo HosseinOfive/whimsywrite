@@ -12,7 +12,7 @@ import { MagneticCTA } from "@/components/motion/MagneticCTA";
 export default function LandingPage() {
   return (
     <main className="mx-auto flex min-h-dvh max-w-2xl flex-col justify-center px-6 py-16">
-      <p className="rubric">StoryForge</p>
+      <p className="rubric">WhimsyWrite</p>
       <h1 className="mt-2 max-w-[66ch] font-serif text-title">Stories written as you read them.</h1>
       <p className="mt-6 max-w-[66ch] font-serif text-story text-ink">
         A team of agents writes each turn between your choices: one keeps the world&apos;s facts

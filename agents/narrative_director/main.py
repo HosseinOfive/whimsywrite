@@ -34,7 +34,7 @@ skill = AgentSkill(
 
 agent_card = AgentCard(
     name="Narrative Director",
-    description="StoryForge agent that writes story segments and player choices.",
+    description="WhimsyWrite agent that writes story segments and player choices.",
     version="0.1.0",
     default_input_modes=["application/json"],
     default_output_modes=["application/json"],

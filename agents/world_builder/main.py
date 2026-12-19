@@ -35,7 +35,7 @@ skill = AgentSkill(
 
 agent_card = AgentCard(
     name="World Builder",
-    description="StoryForge agent that retrieves genre lore relevant to the current story moment.",
+    description="WhimsyWrite agent that retrieves genre lore relevant to the current story moment.",
     version="0.1.0",
     default_input_modes=["application/json"],
     default_output_modes=["application/json"],

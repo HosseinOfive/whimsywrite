@@ -1,4 +1,4 @@
-# StoryForge 2.0: Design System
+# WhimsyWrite 2.0: Design System
 
 This file is the design source of truth. Every component reads its values from `tokens.css`, which implements this file. If something isn't here, decide it here first, then build it.
 
@@ -6,7 +6,7 @@ This file is the design source of truth. Every component reads its values from `
 
 ## 1. Direction: the rubricated manuscript
 
-StoryForge is a story you play, so the interface is a **book being written as you read it**.
+WhimsyWrite is a story you play, so the interface is a **book being written as you read it**.
 
 Our anchor is the medieval manuscript. Scribes wrote in black ink and kept red ink (*rubrica*) for what mattered: openings, headings, the line you must not miss. We use that rule as the colour system: **paper, ink, and one red that marks the single thing that matters right now**.
 
@@ -24,7 +24,7 @@ The research found two traps, and this direction sits next to the second one.
 
 **Second-order default (what models fall back to once purple is banned):** a warm **cream** background, **large serif headings**, and a muted **terracotta or sage** accent. Our direction is close to this, so these are the specific differences we hold to:
 
-| Default | StoryForge instead |
+| Default | WhimsyWrite instead |
 |---|---|
 | Pale pastel cream (`#FAF7F0`-style) | **Aged rag paper** (`#EBDFC4`): deeper and more ochre, like a page that has lived in a library, with grain giving it tooth |
 | Huge serif hero headings | Headings are **rubrics**: small, letter-spaced small caps. Size comes from the reading text, not the titles. |

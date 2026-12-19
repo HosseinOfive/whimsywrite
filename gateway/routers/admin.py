@@ -86,7 +86,7 @@ async def grafana_proxy(path: str, request: Request) -> StreamingResponse:
     assets and the iframe renders an empty page.
 
     The session cookie is deliberately not forwarded. Grafana has no use for it
-    (it is configured for anonymous Viewer access) and it is a StoryForge
+    (it is configured for anonymous Viewer access) and it is a WhimsyWrite
     credential, which has no business leaving the gateway.
     """
     upstream = f"{settings.GRAFANA_SUBPATH}/{path}"

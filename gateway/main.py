@@ -42,7 +42,7 @@ async def lifespan(app: FastAPI):
     await disconnect_redis() # shutdown in reverse order of startup
     await disconnect_db()
 
-app = FastAPI(title="StoryForge 2.0 API", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="WhimsyWrite 2.0 API", version="2.0.0", lifespan=lifespan)
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
 app.include_router(genres.router, prefix="/genres", tags=["genres"])
 app.include_router(admin.router, prefix="/admin", tags=["admin"])

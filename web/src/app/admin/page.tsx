@@ -65,7 +65,7 @@ export default async function AdminPage() {
             page's typography. */}
         <iframe
           src={GRAFANA_SRC}
-          title="StoryForge metrics"
+          title="WhimsyWrite metrics"
           className="mt-6 h-[80vh] w-full border border-rule bg-paper"
         />
       </section>

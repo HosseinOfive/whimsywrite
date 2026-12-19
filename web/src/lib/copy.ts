@@ -15,4 +15,4 @@
  *
  * DESIGN.md §10: say what happened, then what to do.
  */
-export const UNREACHABLE = "StoryForge couldn't be reached. Try again in a moment.";
+export const UNREACHABLE = "WhimsyWrite couldn't be reached. Try again in a moment.";

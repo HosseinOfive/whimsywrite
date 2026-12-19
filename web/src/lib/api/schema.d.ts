@@ -152,10 +152,10 @@ export interface paths {
          *     assets and the iframe renders an empty page.
          *
          *     The session cookie is deliberately not forwarded. Grafana has no use for it
-         *     (it is configured for anonymous Viewer access) and it is a StoryForge
+         *     (it is configured for anonymous Viewer access) and it is a WhimsyWrite
          *     credential, which has no business leaving the gateway.
          */
-        get: operations["grafana_proxy_admin_grafana__path__get"];
+        get: operations["grafana_proxy_admin_grafana__path__post"];
         put?: never;
         /**
          * Grafana Proxy
@@ -168,10 +168,10 @@ export interface paths {
          *     assets and the iframe renders an empty page.
          *
          *     The session cookie is deliberately not forwarded. Grafana has no use for it
-         *     (it is configured for anonymous Viewer access) and it is a StoryForge
+         *     (it is configured for anonymous Viewer access) and it is a WhimsyWrite
          *     credential, which has no business leaving the gateway.
          */
-        post: operations["grafana_proxy_admin_grafana__path__get"];
+        post: operations["grafana_proxy_admin_grafana__path__post"];
         delete?: never;
         /**
          * Grafana Proxy
@@ -184,10 +184,10 @@ export interface paths {
          *     assets and the iframe renders an empty page.
          *
          *     The session cookie is deliberately not forwarded. Grafana has no use for it
-         *     (it is configured for anonymous Viewer access) and it is a StoryForge
+         *     (it is configured for anonymous Viewer access) and it is a WhimsyWrite
          *     credential, which has no business leaving the gateway.
          */
-        options: operations["grafana_proxy_admin_grafana__path__get"];
+        options: operations["grafana_proxy_admin_grafana__path__post"];
         /**
          * Grafana Proxy
          * @description Serve Grafana through an admin-gated path, so it is never reachable directly.
@@ -199,10 +199,10 @@ export interface paths {
          *     assets and the iframe renders an empty page.
          *
          *     The session cookie is deliberately not forwarded. Grafana has no use for it
-         *     (it is configured for anonymous Viewer access) and it is a StoryForge
+         *     (it is configured for anonymous Viewer access) and it is a WhimsyWrite
          *     credential, which has no business leaving the gateway.
          */
-        head: operations["grafana_proxy_admin_grafana__path__get"];
+        head: operations["grafana_proxy_admin_grafana__path__post"];
         patch?: never;
         trace?: never;
     };
@@ -786,7 +786,7 @@ export interface operations {
             };
         };
     };
-    grafana_proxy_admin_grafana__path__get: {
+    grafana_proxy_admin_grafana__path__post: {
         parameters: {
             query?: never;
             header?: never;
@@ -817,7 +817,7 @@ export interface operations {
             };
         };
     };
-    grafana_proxy_admin_grafana__path__get: {
+    grafana_proxy_admin_grafana__path__post: {
         parameters: {
             query?: never;
             header?: never;
@@ -848,7 +848,7 @@ export interface operations {
             };
         };
     };
-    grafana_proxy_admin_grafana__path__get: {
+    grafana_proxy_admin_grafana__path__post: {
         parameters: {
             query?: never;
             header?: never;
@@ -879,7 +879,7 @@ export interface operations {
             };
         };
     };
-    grafana_proxy_admin_grafana__path__get: {
+    grafana_proxy_admin_grafana__path__post: {
         parameters: {
             query?: never;
             header?: never;

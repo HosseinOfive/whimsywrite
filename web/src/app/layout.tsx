@@ -20,7 +20,7 @@ const plex = IBM_Plex_Sans({
 });
 
 export const metadata: Metadata = {
-  title: { default: "StoryForge", template: "%s · StoryForge" },
+  title: { default: "WhimsyWrite", template: "%s · WhimsyWrite" },
   description: "Stories written by a team of AI agents as you play them.",
 };
 

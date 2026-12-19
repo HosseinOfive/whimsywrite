@@ -18,7 +18,7 @@ export async function AppHeader({ returnTo = "/dashboard" }: { returnTo?: string
   return (
     <header className="flex items-baseline justify-between border-b border-rule pb-4">
       <Link href="/dashboard" className="tap rubric hover:text-ink">
-        StoryForge
+        WhimsyWrite
       </Link>
       <div className="flex items-baseline gap-6">
         {tierAllows(me.tier, "admin") && (

@@ -1,4 +1,4 @@
-# StoryForge 2.0 (sf2_prototype): guide for Claude Code
+# WhimsyWrite 2.0 (sf2_prototype): guide for Claude Code
 
 A distributed multi-agent AI storytelling app, built as a portfolio project. Its purpose is to demonstrate senior-level engineering judgment, so **every change should be explainable**. When you make a decision, say why, including when something is a trade-off or deliberately over-engineered.
 
