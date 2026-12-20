@@ -36,6 +36,11 @@ python3 -I scripts/check_deploy_compose.py deploy/docker-compose.yml
 
 # e2e against the CONTAINERIZED web instead of the suite's own next start
 E2E_BASE_URL=http://127.0.0.1:3002 npm run e2e
+
+# reset a day's spend counter in dev (keys are per UTC day, so use date -u)
+set RPW (docker compose exec -T api printenv REDIS_URL | string replace -r '.*://:([^@]*)@.*' '$1')
+docker compose exec -T redis redis-cli -a $RPW --no-auth-warning KEYS 'sf2:cap:*'
+docker compose exec -T redis redis-cli -a $RPW --no-auth-warning DEL "sf2:cap:daily_turns:"(date -u +%F)
 ```
 
 **`npm run e2e` trusts whatever is in `.next`.** It runs `next start`, which serves
@@ -206,6 +211,21 @@ No AWS yet. What it established, all of which later steps must respect:
 - **`docker-compose.prod.yml` holds only differences.** `ports: !override` for web (**`!reset` followed by a list discards the list too**, which rendered web with no ports at all) and `!reset []` elsewhere; `build: !reset null` plus `${ECR_REGISTRY}/sf2-<svc>:${IMAGE_TAG}`; **literal** `APP_ENV: production` and `COOKIE_SECURE: "true"`.
 - **`scripts/render_deploy_compose.sh` must keep `--no-interpolate`.** Without it the render bakes the real secrets into a file that then gets zipped and uploaded. `scripts/check_deploy_compose.py` asserts ten rules against the rendered artefact itself (including that **web publishes something**, defaulting to 80 for the ALB) and that `.env.example` documents every `${VAR}`. Every rule has a proven mutant.
 - **`npm run e2e` has two targets now**: its own `next start` on 3100, and `E2E_BASE_URL=http://127.0.0.1:3002` against the container. Run both — the container is what production deploys, and only the second exercises the Dockerfile, the standalone output and the non-root user.
+
+### Phase 9 step 2: spend guards — **done**
+Three commits plus a root-cause fix. What it established:
+
+- **Every OpenAI call lives in an MCP tool server**, and `check_deploy_compose.py` rule 8 enforces it: only `story-tools`, `knowledge-tools` and `audio-tools` may receive `OPENAI_API_KEY`. See the invariant above.
+- **Two daily caps, both failing CLOSED.** `DAILY_TURN_CAP` (50 in prod) on admitted turns, enforced in the gateway; `DAILY_NARRATION_CAP` (10 in prod) on **TTS generations only**, enforced in audio-tools because only that layer can tell a paid cache miss from a free hit. Both count `sf2:cap:<cap>:<YYYY-MM-DD>` in **UTC**, site-wide, **admin included** — a stolen admin token must buy a bounded amount of credit.
+- **The lock and the caps fail in opposite directions, on purpose.** `services/locks.py` fails **open**: losing the turn lock costs one duplicate turn and Postgres' `UNIQUE (game_id, turn_number)` still owns correctness, so refusing every turn to save cents would be the wrong trade. `services/spend_caps.py` fails **closed**: losing the counter means no limit at all, and an unbounded bill is not recoverable the way a duplicate turn is. Proven together — with Redis stopped, `sf2_redis_fail_open_total{operation="turn_lock"}` increments *and* the turn is still refused, graph never started.
+- **One Lua script, atomic**: `INCR`, compare, `DECR` on refusal. 60 concurrent reservations against a cap of 50 admit exactly 50 and leave the counter at exactly 50.
+- **The reservation sits inside `async with redis_lock(...)`, immediately before the graph call.** That single position is after the replay check (replays stay free), after the ended guard, after the lock (an in-flight duplicate gets 409 and pays nothing) and before any spend — **and it releases the lock on refusal by construction**, through the context manager's `finally`. A reservation is never refunded when the graph later fails: the money may already be gone, and refunding would let a failing pipeline retry forever.
+- **SSE refuses before the stream starts**, as a plain 503 with `Retry-After` and `content-type: application/json`. That works because the handler already blocks on the task's first queue message before writing a byte — the same channel `lock_busy` uses for its 409. **503, not 429**: 429 says "you are going too fast" (about the client); this says the service is out of allowance until midnight, for everyone.
+- **`spend_caps.py` is duplicated** across `gateway/services/` and `mcp_servers/audio_tools/` — separate build contexts with no shared parent. `./scripts/check_cap_twins.sh` asserts the copies are identical apart from the metrics import; run it after touching either.
+- **Caps are configured, never defaulted in YAML.** `DAILY_TURN_CAP` / `DAILY_NARRATION_CAP` are bare `${VAR}` references with no `:-`, for the same reason as `APP_ENV` (bug J): a default in compose answers the fail-closed guard's question before the container starts. Parsing is strict — integer ≥ 1, and **`0` is refused rather than read as "unlimited"**.
+- **`unwrap()` returns the tool's text, not a repr of the content list.** `result.content` is a list of content parts; interpolating it gave `[TextContent(type='text', text='…', annotations=None)]` in every gateway MCP error. Four agents still do this (`narrative_director` ×3, `ending_evaluator`, `character_director`); nothing parses them, so they were left.
+- **The cap e2e spec is its own project with `dependencies: ["e2e"]`**, because `cap.spec.ts` sorts first and a global counter left at the cap would refuse every turn behind it. It reads the **live** cap from the api container and builds the key as `day_key()` does — never a hard-coded number.
+- **Measured cost per turn is ~$0.0053** for an opening turn, of which the lore planner is 11%. See the budget table in `PROGRESS_Phase9.md` when it is written; `.env.example` carries the per-cap reasoning.
 
 ## Out of scope for Phase 8 (Phase 9 or the backlog)
 AWS deploy at games.hossein.ca, alerting rules, deleting the `p7-*` users, a dark "candlelight" theme, token-level streaming through A2A, and a Redis JWT denylist for instant logout. (Phase 9 step 1 did the published ports and `.env.example`.)
