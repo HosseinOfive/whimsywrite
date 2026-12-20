@@ -7,6 +7,8 @@ import { StreamingText } from "@/components/motion/StreamingText";
 import { FormNote } from "@/components/ui/FormNote";
 import { api } from "@/lib/api/client";
 import { ApiError } from "@/lib/api/errors";
+import { spendCapDetail } from "@/lib/api/types";
+import { dailyTurnCapNote, TURNS_UNAVAILABLE } from "@/lib/copy";
 import { tierAllows } from "@/lib/tiers";
 import { streamTurn } from "@/lib/api/stream";
 import type { GameDetail, TurnEntry, TurnResult } from "@/lib/api/types";
@@ -16,7 +18,13 @@ import { applyStage, Marginalia, type Note } from "./Marginalia";
 import { EndingRule } from "./EndingRule";
 import { Narration } from "./Narration";
 
-type Phase = "idle" | "submitting" | "waiting";
+// "blocked" is terminal for this page load: a daily spend cap was reached, or the
+// gateway could not check one. It makes `busy` true, which is the whole point --
+// every choice row renders disabled with no committed marker, so the options stay
+// READABLE (the reader can see what they would have picked) while being
+// uncommittable. A reload is the way out, because by then the answer may have
+// changed, and this page has no business polling a cap that resets at midnight.
+type Phase = "idle" | "submitting" | "waiting" | "blocked";
 
 const POLL_MS = 3000;
 // TURN_LOCK_TTL_SECONDS is 120 in the gateway. Polling a little past that is the
@@ -158,6 +166,27 @@ export function PlayClient({
           return;
         }
         setCommitted(null);
+
+        // A daily spend cap, or a cap that could not be checked. Terminal for
+        // this page load: unlike the lock-busy 409, there is nothing to poll
+        // for -- the answer changes at midnight, or when Redis comes back, and
+        // neither is worth a timer on a story page. The transcript stays, the
+        // choices stay readable but inert (see the Phase type), and a reload is
+        // the way forward.
+        const cap =
+          err instanceof ApiError && err.status === 503
+            ? spendCapDetail(err.detail)
+            : null;
+        if (cap) {
+          setPhase("blocked");
+          setNote(
+            cap.error === "daily_turn_cap"
+              ? dailyTurnCapNote("resets_at" in cap ? cap.resets_at : undefined)
+              : TURNS_UNAVAILABLE,
+          );
+          return;
+        }
+
         setPhase("idle");
         if (err instanceof ApiError && err.status === 400) {
           // Ended somewhere else while we were reading it.

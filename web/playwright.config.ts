@@ -47,12 +47,26 @@ export default defineConfig({
     {
       name: "e2e",
       use: { ...devices["Desktop Chrome"] },
-      testIgnore: /live\.spec\.ts/,
+      testIgnore: /(live|cap)\.spec\.ts/,
     },
     {
       name: "live",
       use: { ...devices["Desktop Chrome"] },
       testMatch: /live\.spec\.ts/,
+    },
+    // The spend-cap spec, LAST and alone.
+    //
+    // It writes a global, site-wide counter in Redis, so while it is at the cap
+    // every turn in every other spec would be refused. `dependencies` makes
+    // "after the rest" a declared constraint rather than a consequence of
+    // alphabetical order -- cap.spec.ts would otherwise sort first and break
+    // everything behind it. workers:1 and fullyParallel:false already prevent
+    // overlap; this prevents precedence.
+    {
+      name: "caps",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: /cap\.spec\.ts/,
+      dependencies: ["e2e"],
     },
   ],
 
