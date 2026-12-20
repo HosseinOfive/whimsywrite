@@ -16,6 +16,11 @@ LLM_COST_USD = Counter(
 
 # USD per 1M tokens, (input, output). Cost is recorded at CALL time, so a later
 # price change never rewrites history.
+# The planner's model. Named here as well as in main.py because the pre-created
+# series below must agree with what the tool actually sends; a mismatch would
+# leave the real label uninitialised and the pre-created one permanently at 0.
+PLANNER_MODEL = "gpt-4o-mini"
+
 PRICES = {
     "gpt-4o": (2.50, 10.00),
     "gpt-4o-mini": (0.15, 0.60),
@@ -32,7 +37,25 @@ KINDS = ("prompt", "completion")
 TOOL_MODELS = (
     ("search_lore", "text-embedding-3-small"),
     ("upload_lore", "text-embedding-3-small"),
+    # The lore planner. It lived in narrative_director until Phase 9 step 2, where
+    # it called OpenAI from inside an agent -- above this layer, so neither series
+    # below could see it and its spend was invisible by construction. Moving the
+    # call into a tool is what makes this line possible.
+    ("plan_lore_search", PLANNER_MODEL),
 )
+
+
+# Faked calls are counted here and NOWHERE else: they add no tokens and no cost,
+# so sf2_llm_cost_usd_total stays a record of real spend by construction. Mirrors
+# story_tools/metrics.py -- knowledge-tools had no such counter until the planner
+# arrived, because its fake (a store that returns nothing) bought nothing and so
+# had nothing to count. The planner does call OpenAI, so now it needs one.
+FAKE_LLM_CALLS = Counter(
+    "sf2_fake_llm_calls_total",
+    "Tool calls answered from canned data instead of OpenAI (end-to-end runs)",
+    ["tool"],
+)
+FAKE_LLM_CALLS.labels("plan_lore_search")
 
 
 def normalize_tier(value) -> str:

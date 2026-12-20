@@ -211,12 +211,12 @@ services:
       - STORY_TOOLS_URL=http://story-tools:9001/mcp
       - KNOWLEDGE_TOOLS_URL=http://knowledge-tools:9002/mcp
       - A2A_PUBLIC_URL=http://narrative-director:8003
-      # NOT dead. agent.py's lore planner (gpt-4o-mini, up to MAX_ROUNDS calls
-      # per turn) reads this IMPLICITLY, via AsyncOpenAI() with no arguments --
-      # which is why grepping agents/ for os.getenv/os.environ finds nothing and
-      # a Phase 9 survey wrongly called it unused. Removing it would not error:
-      # run_narrative catches the failure and silently drops agentic retrieval.
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      # No OPENAI_API_KEY, and this is now enforced: the lore planner moved into
+      # knowledge-tools' plan_lore_search in Phase 9 step 2, so every OpenAI call
+      # in this system lives in an MCP tool server. check_deploy_compose.py
+      # asserts that only story-tools, knowledge-tools and audio-tools receive the
+      # key, so re-adding it here fails the deploy check rather than quietly
+      # re-opening an unmeasured spend path.
     depends_on:
       - story-tools
       - knowledge-tools

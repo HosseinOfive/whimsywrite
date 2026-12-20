@@ -44,3 +44,25 @@ class FakeLoreStore:
         # Accepted and dropped: the admin upload form is still exercised end to
         # end, and nothing it files can leak into a later test's retrieval.
         return None
+
+
+# --- The lore planner's canned answers ---
+#
+# The planner is a LOOP, so a fake that always returns a query would spin until
+# MAX_ROUNDS and a fake that never returns one would leave the search path
+# untested. One query on the first round and a stop on the second exercises both
+# branches in every faked turn, and makes the round count deterministic: exactly
+# two planner calls per turn, which is what the metric assertions rely on.
+#
+# The query is answered by FakeLoreStore.search with no lore, so the turn then
+# takes the "planner found nothing new" path -- a state story-tools already
+# handles, not a special one.
+FAKE_PLANNER_QUERY = "the setting's recent history"
+
+
+def fake_lore_plan(previous_queries: int) -> dict:
+    """Round 1 searches, every later round stops. Keyed off how many queries the
+    caller reports having already made, because the tool itself is stateless."""
+    if previous_queries == 0:
+        return {"need_more": True, "query": FAKE_PLANNER_QUERY}
+    return {"need_more": False, "query": ""}

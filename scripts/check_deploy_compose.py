@@ -54,6 +54,11 @@ def env_of(svc: dict) -> dict[str, str]:
     return pairs
 
 
+# The only services permitted an OpenAI key: the MCP tool servers, which are the
+# layer where the fake and the cost metrics live. See rule 8.
+OPENAI_KEY_HOLDERS = frozenset({"story-tools", "knowledge-tools", "audio-tools"})
+
+
 def check(path: Path) -> list[str]:
     doc = load(path)
     services: dict[str, dict] = doc.get("services") or {}
@@ -162,6 +167,26 @@ def check(path: Path) -> list[str]:
     graf_nets = set((services.get("grafana", {}).get("networks") or {}).keys())
     if "edge" in graf_nets:
         fails.append("grafana is attached to `edge`; it must be reachable only via api")
+
+    # 8. Only the MCP tool servers hold an OpenAI key.
+    #
+    #    The invariant: every OpenAI call in this system lives in an MCP tool
+    #    server, which is the one layer that holds the API key, the FAKE_LLM
+    #    switch and the sf2_llm_cost_usd_total metric together. A call made
+    #    anywhere else is unmeasured and unfakeable by construction -- exactly
+    #    what narrative-director's lore planner was until Phase 9 step 2, when it
+    #    spent real money on a suite advertised as free and no metric could see it.
+    #
+    #    Enforced here rather than left to a code comment because the failure is
+    #    silent: adding the key back to an agent breaks nothing, costs money, and
+    #    shows up in no dashboard. The next person to want an LLM call in an agent
+    #    has to fail this check to get it, which is the conversation worth having.
+    for name, svc in sorted(services.items()):
+        if "OPENAI_API_KEY" in env_of(svc) and name not in OPENAI_KEY_HOLDERS:
+            fails.append(
+                f"{name} receives OPENAI_API_KEY; only {sorted(OPENAI_KEY_HOLDERS)} "
+                f"may, so that every OpenAI call stays inside an MCP tool server"
+            )
 
     return fails
 
