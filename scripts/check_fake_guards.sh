@@ -52,6 +52,10 @@ run_case() {
 }
 
 echo
+# Declared here, not in the gateway-config section below, because the FAKE_LLM
+# loop uses it first: audio-tools now has a fail-closed cap of its own.
+GOOD_CAP="50"                                  # the production turn cap
+
 echo "FAKE_LLM guard - the three MCP tool servers"
 echo "--------------------------------------------------------------------------------"
 for svc in story knowledge audio; do
@@ -70,9 +74,18 @@ for svc in story knowledge audio; do
   run_case allow  "${img}" "FAKE_LLM=1, APP_ENV=development"      -e FAKE_LLM=1 -e APP_ENV=development
 
   # Fail-closed must not make a normal deploy fail. No fake asked for, no
-  # APP_ENV set: the guard has no opinion and the server boots.
-  run_case allow  "${img}" "no FAKE_LLM, APP_ENV unset"
-  run_case allow  "${img}" "no FAKE_LLM, APP_ENV=production"      -e APP_ENV=production
+  # APP_ENV set: the FAKE_LLM guard has no opinion and the server boots.
+  #
+  # audio-tools additionally needs DAILY_NARRATION_CAP in these two cases, since
+  # it has its own fail-closed variable and both of these say APP_ENV is not dev.
+  # Passing it is not weakening the case: this section tests the FAKE_LLM guard,
+  # and leaving the cap unset would make these two cases pass or fail on the
+  # narration cap instead -- the usual way a test quietly stops testing the thing
+  # it is named after. The cap has its own section below.
+  extra=()
+  [[ "${svc}" == "audio" ]] && extra=(-e "DAILY_NARRATION_CAP=${GOOD_CAP}")
+  run_case allow  "${img}" "no FAKE_LLM, APP_ENV unset"                            "${extra[@]}"
+  run_case allow  "${img}" "no FAKE_LLM, APP_ENV=production"      -e APP_ENV=production "${extra[@]}"
 done
 
 echo
@@ -153,7 +166,8 @@ print("CONFIG_OK", settings.COOKIE_SECURE)' 2>&1)"
 
 # Everything a production gateway needs, so each case below removes exactly one
 # thing and the failure can only be attributed to that one thing.
-PROD_ENV=(-e APP_ENV=production -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}")
+PROD_ENV=(-e APP_ENV=production -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}" \
+          -e "DAILY_TURN_CAP=${GOOD_CAP}")
 
 config_case "JWT_SECRET is not set"      "prod, JWT_SECRET unset" \
     "${PROD_ENV[@]}"
@@ -167,6 +181,25 @@ config_case "DATABASE_URL is not set"    "prod, DATABASE_URL unset" \
     -e APP_ENV=production -e "REDIS_URL=${GOOD_REDIS}" -e "JWT_SECRET=${GOOD_JWT}"
 config_case "REDIS_URL is not set"       "prod, REDIS_URL unset" \
     -e APP_ENV=production -e "DATABASE_URL=${GOOD_DSN}" -e "JWT_SECRET=${GOOD_JWT}"
+
+# The daily turn cap. Four ways to get it wrong, each refused BY NAME: unset,
+# zero, negative, and unparseable. Zero and negative are listed separately from
+# "abc" because they are the plausible mistakes -- someone typing 0 to mean
+# "unlimited" is a different error from a typo, and both must stop the boot.
+config_case "DAILY_TURN_CAP is not set"  "prod, DAILY_TURN_CAP unset" \
+    -e APP_ENV=production -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}" \
+    -e "JWT_SECRET=${GOOD_JWT}"
+config_case "DAILY_TURN_CAP=0 is below the minimum of 1" "prod, DAILY_TURN_CAP=0" \
+    -e APP_ENV=production -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}" \
+    -e "JWT_SECRET=${GOOD_JWT}" -e DAILY_TURN_CAP=0
+config_case "DAILY_TURN_CAP=-1 is below the minimum of 1" "prod, DAILY_TURN_CAP=-1" \
+    -e APP_ENV=production -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}" \
+    -e "JWT_SECRET=${GOOD_JWT}" -e DAILY_TURN_CAP=-1
+config_case "DAILY_TURN_CAP='abc' is not an integer" "prod, DAILY_TURN_CAP=abc" \
+    -e APP_ENV=production -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}" \
+    -e "JWT_SECRET=${GOOD_JWT}" -e DAILY_TURN_CAP=abc
+config_case "DAILY_TURN_CAP is not set"  "APP_ENV unset, DAILY_TURN_CAP unset" \
+    -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}" -e "JWT_SECRET=${GOOD_JWT}"
 
 # An unset APP_ENV is production. Same expectation, different route to it.
 config_case "JWT_SECRET is not set"      "APP_ENV unset, JWT_SECRET unset" \
@@ -186,7 +219,67 @@ config_case OK_BOOTS "dev, nothing set (defaults)" \
 config_case OK_BOOTS_SECURE "prod, COOKIE_SECURE unset -> True" \
     "${PROD_ENV[@]}" -e "JWT_SECRET=${GOOD_JWT}"
 config_case OK_BOOTS_SECURE "APP_ENV unset, COOKIE_SECURE unset -> True" \
-    -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}" -e "JWT_SECRET=${GOOD_JWT}"
+    -e "DATABASE_URL=${GOOD_DSN}" -e "REDIS_URL=${GOOD_REDIS}" -e "JWT_SECRET=${GOOD_JWT}" \
+    -e "DAILY_TURN_CAP=${GOOD_CAP}"
+
+echo
+echo "DAILY_NARRATION_CAP - audio-tools parses its own, with the same strictness"
+echo "--------------------------------------------------------------------------------"
+#
+# audio-tools has no gateway/config.py to lean on: it is a separate build context
+# and parses this variable itself. That duplication is exactly why it needs its
+# own cases -- the gateway's required_int passing says nothing about audio-tools'
+# copy, and a cap that is strict in one service and lax in the other is a cap
+# with a hole in it.
+#
+# The cap resolves at import BEFORE the OpenAI client is constructed, so the
+# refusal cases need no API key: a bad cap must stop the boot on its own terms,
+# not get masked by a missing credential.
+
+# narration_cap_case <expect-substring> <label> [-e VAR=VAL ...]
+#   expect = OK_BOOTS to assert a clean import, otherwise the refusal's wording.
+narration_cap_case() {
+  local expect="$1" label="$2"
+  shift 2
+
+  local out rc
+  out="$(timeout "${BOOT_TIMEOUT}" docker run --rm "$@" sf2_prototype-audio-tools \
+      python -I -c 'import sys; sys.path.insert(0, "/app")
+import main
+print("CAP_OK", main.DAILY_NARRATION_CAP)' 2>&1)"
+  rc=$?
+
+  local ok="no"
+  if [[ "${expect}" == "OK_BOOTS" ]]; then
+    if [[ "${rc}" -eq 0 ]] && grep -q "CAP_OK" <<<"${out}"; then ok="yes"; fi
+  else
+    if [[ "${rc}" -ne 0 ]] && grep -qF -- "${expect}" <<<"${out}" \
+       && ! grep -q "CAP_OK" <<<"${out}"; then ok="yes"; fi
+  fi
+
+  if [[ "${ok}" == "yes" ]]; then
+    printf '  \033[32mPASS\033[0m  %-58s (rc=%s)\n' "${label}" "${rc}"
+    PASS=$((PASS + 1))
+  else
+    printf '  \033[31mFAIL\033[0m  %-58s (rc=%s)\n' "${label}" "${rc}"
+    printf '        %s\n' "${out}" | head -6
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+narration_cap_case "DAILY_NARRATION_CAP is not set" "prod, DAILY_NARRATION_CAP unset" \
+    -e APP_ENV=production
+narration_cap_case "DAILY_NARRATION_CAP=0 is below the minimum of 1" "prod, DAILY_NARRATION_CAP=0" \
+    -e APP_ENV=production -e DAILY_NARRATION_CAP=0
+narration_cap_case "DAILY_NARRATION_CAP=-1 is below the minimum of 1" "prod, DAILY_NARRATION_CAP=-1" \
+    -e APP_ENV=production -e DAILY_NARRATION_CAP=-1
+narration_cap_case "DAILY_NARRATION_CAP='abc' is not an integer" "prod, DAILY_NARRATION_CAP=abc" \
+    -e APP_ENV=production -e DAILY_NARRATION_CAP=abc
+narration_cap_case "DAILY_NARRATION_CAP is not set" "APP_ENV unset, DAILY_NARRATION_CAP unset"
+narration_cap_case OK_BOOTS "prod, DAILY_NARRATION_CAP=10 (valid)" \
+    -e APP_ENV=production -e DAILY_NARRATION_CAP=10 -e OPENAI_API_KEY=sk-dummy-not-used
+narration_cap_case OK_BOOTS "dev, nothing set (default)" \
+    -e APP_ENV=development -e OPENAI_API_KEY=sk-dummy-not-used
 
 echo
 echo "APP_ENV reaches the container - through COMPOSE, not docker run"

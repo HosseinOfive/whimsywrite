@@ -58,6 +58,10 @@ def env_of(svc: dict) -> dict[str, str]:
 # layer where the fake and the cost metrics live. See rule 8.
 OPENAI_KEY_HOLDERS = frozenset({"story-tools", "knowledge-tools", "audio-tools"})
 
+# Which service enforces which daily spend cap. The gateway admits turns; only
+# audio-tools can tell a paid TTS generation from a free cache hit. See rule 9.
+CAP_VARS = {"api": "DAILY_TURN_CAP", "audio-tools": "DAILY_NARRATION_CAP"}
+
 
 def check(path: Path) -> list[str]:
     doc = load(path)
@@ -186,6 +190,29 @@ def check(path: Path) -> list[str]:
             fails.append(
                 f"{name} receives OPENAI_API_KEY; only {sorted(OPENAI_KEY_HOLDERS)} "
                 f"may, so that every OpenAI call stays inside an MCP tool server"
+            )
+
+    # 9. The spend caps reach the services that enforce them, as ${VAR}
+    #    references with NO default.
+    #
+    #    A default here would be bug J again: compose would substitute a
+    #    permitted value before the container starts, so a host that never set
+    #    the variable would run with whatever this file guessed instead of
+    #    refusing. The caps' whole value is that they fail closed, and
+    #    `${DAILY_TURN_CAP:-50}` in YAML would quietly take that away one layer
+    #    above the Python that checks for it.
+    for name, var in sorted(CAP_VARS.items()):
+        svc = services.get(name)
+        if svc is None:
+            fails.append(f"{name} is missing, so {var} cannot be enforced")
+            continue
+        value = env_of(svc).get(var)
+        if value is None:
+            fails.append(f"{name} does not receive {var}; its spend cap would not be configured")
+        elif value != "${" + var + "}":
+            fails.append(
+                f"{name}.{var} is {value!r}, not a bare ${{{var}}} reference; a "
+                f"default or literal answers the fail-closed guard's question for it"
             )
 
     return fails

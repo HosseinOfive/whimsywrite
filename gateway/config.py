@@ -82,6 +82,44 @@ def required_bool(name: str, *, dev_default: bool, prod_value: bool) -> bool:
     return parsed
 
 
+def required_int(name: str, *, dev_default: int, minimum: int = 1) -> int:
+    """A positive integer, or `dev_default` under development/test. Otherwise refuse.
+
+    Strict for the same reason required_bool is. These are spend caps, and every
+    sloppy reading of a cap fails in the expensive direction: int("") raises,
+    int("abc") raises, and a try/except that swallowed either would hand back a
+    default -- i.e. a host with a typo in its cap would run UNCAPPED while
+    reporting a cap. A value we cannot read is an error, not a guess.
+
+    `minimum` is 1, not 0. A cap of 0 is not "no spending allowed", it is almost
+    certainly someone meaning "unlimited", and guessing which they meant is the
+    one thing this module must never do. If a deployment genuinely wants nothing
+    served, it stops the service.
+    """
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        if IS_DEV:
+            return dev_default
+        raise RuntimeError(
+            f"{name} is not set and APP_ENV={_env_label()} is not one of "
+            f"{sorted(_DEV_ENVS)}; refusing to start."
+        )
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        raise RuntimeError(
+            f"{name}={raw!r} is not an integer (APP_ENV={_env_label()}); "
+            f"refusing to start."
+        ) from None
+    if value < minimum:
+        raise RuntimeError(
+            f"{name}={value} is below the minimum of {minimum} "
+            f"(APP_ENV={_env_label()}); a cap of 0 or less is refused rather "
+            f"than read as 'unlimited'. Refusing to start."
+        )
+    return value
+
+
 class Settings:
     # One DSN, not five parts. RDS needs ?sslmode=require in step 4, and parts
     # cannot express it. asyncpg 0.30 parses sslmode from the DSN and validates
@@ -120,6 +158,17 @@ class Settings:
     # so production may not turn this off: COOKIE_SECURE=false there refuses to
     # start rather than quietly downgrading every visitor's session.
     COOKIE_SECURE = required_bool("COOKIE_SECURE", dev_default=False, prod_value=True)
+
+    # Site-wide turns admitted per UTC day, admin included. The budget this
+    # protects is about $0.50/day; a measured turn is ~$0.005, so production runs
+    # 50. Admin is capped too, because a stolen admin token must buy a bounded
+    # amount of OpenAI credit, not an unbounded one -- the cap defends the bank
+    # account, and an attacker is exactly who would exceed it.
+    #
+    # The dev default is deliberately far above anything development or the
+    # end-to-end suite can reach (the suite plays ~9 turns a run), so the cap
+    # never fires by accident and a run that DOES hit it is a real finding.
+    DAILY_TURN_CAP = required_int("DAILY_TURN_CAP", dev_default=10_000)
 
 
 settings = Settings()

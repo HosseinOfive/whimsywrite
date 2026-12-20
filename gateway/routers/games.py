@@ -4,12 +4,15 @@ Game routes. Phase 2: create a game, then play turns through it.
 """
 import asyncio
 import json
+from datetime import datetime
 from typing import AsyncGenerator, Literal
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
 from sse_starlette.sse import EventSourceResponse
+from gateway.config import settings
 from gateway.database import get_pool
+from gateway.redis_client import get_redis
 from gateway.middleware.auth import get_current_user, CurrentUser
 from gateway.orchestrator.state import StoryState
 from gateway.models.game import GameCreate, TurnSubmit
@@ -19,6 +22,7 @@ from gateway.orchestrator.graph import story_graph
 from uuid import UUID
 from gateway.services.a2a_client import AGENT_ERROR_DETAIL
 from gateway.services.locks import LockBusy, redis_lock
+from gateway.services.spend_caps import CapReached, CapUnavailable, reserve, utc_now
 from gateway.services.sse import SSE_HEADERS
 from gateway.metrics import LOCK_TURN, TURN_OUTCOMES, TURNS_SUBMITTED
 from gateway.middleware.rbac import tier_allows
@@ -212,6 +216,35 @@ def _conflict(message: str, turn_count: int, result: str) -> HTTPException:
     return HTTPException(status_code=409, detail={"error": message, "turn_count": turn_count})
 
 
+# The cap's name in Redis and in the metric labels. One constant, because the
+# key is shared across gateway replicas and a typo would silently start a second
+# counter rather than fail.
+TURN_CAP = "daily_turns"
+
+
+def _cap_refusal(exc: CapReached | CapUnavailable) -> HTTPException:
+    """Turn a cap refusal into the response, identically for both endpoints.
+
+    503, not 429. 429 says "you are going too fast" -- a statement about this
+    client, which invites them to slow down and retry. This is the opposite: the
+    SERVICE has reached its own limit for the day, nothing the caller does
+    differently will help before midnight, and every other caller gets the same
+    answer. 503 with Retry-After is the honest description of a service that is
+    temporarily out of capacity.
+    """
+    if isinstance(exc, CapReached):
+        TURN_OUTCOMES.labels("cap_reached").inc()
+        seconds = max(1, int((exc.resets_at - utc_now()).total_seconds()))
+        return HTTPException(
+            status_code=503,
+            detail={"error": "daily_turn_cap",
+                    "resets_at": exc.resets_at.isoformat().replace("+00:00", "Z")},
+            headers={"Retry-After": str(seconds)},
+        )
+    TURN_OUTCOMES.labels("cap_unavailable").inc()
+    return HTTPException(status_code=503, detail={"error": "turns_unavailable"})
+
+
 async def _prepare_turn(
     game_id: UUID,
     payload: TurnSubmit,
@@ -346,7 +379,20 @@ async def submit_turn(
 
     try:
         async with redis_lock(_lock_key(game_id, payload.turn_number), TURN_LOCK_TTL_SECONDS, LOCK_TURN):
+            # The day's allowance, taken INSIDE the lock and immediately before the
+            # graph. That one position satisfies every ordering constraint at once:
+            #   after the replay check  -> a replay returned above and costs nothing
+            #   after the ended guard   -> _prepare_turn already raised 400
+            #   after the lock          -> a duplicate in flight gets 409 and is
+            #                              never counted against the cap
+            #   before the graph        -> nothing is bought until it is reserved
+            # It also means a refusal RELEASES THE LOCK by construction, through
+            # this context manager's finally, rather than because a future edit
+            # remembers to.
+            await reserve(get_redis(), TURN_CAP, settings.DAILY_TURN_CAP)
             final = await story_graph.ainvoke(state)
+    except (CapReached, CapUnavailable) as exc:
+        raise _cap_refusal(exc) from None
     except LockBusy:
         # Duplicate submit while the first is still generating: fail fast, pay nothing.
         logger.info("turn lock busy (duplicate in flight) game=%s turn=%s", game_id, payload.turn_number)
@@ -388,9 +434,13 @@ async def submit_turn(
 # garbage collector may cancel a half-finished turn.
 _RUNNING_TURNS: set[asyncio.Task] = set()
 
-# Internal queue markers, never sent to the client.
+# Internal queue markers, never sent to the client. _BUSY and the two _CAP_*
+# markers exist so a refusal can reach the HANDLER, which still owns the status
+# code, instead of the generator, which does not: see stream_turn.
 _STARTED = "__started__"
 _BUSY = "__busy__"
+_CAP_REACHED = "__cap_reached__"
+_CAP_UNAVAILABLE = "__cap_unavailable__"
 _FINISHED = "__finished__"
 
 
@@ -407,6 +457,11 @@ async def _run_turn(state: StoryState, lock_key: str, turn_number: int,
     sent_segment = False
     try:
         async with redis_lock(lock_key, TURN_LOCK_TTL_SECONDS, LOCK_TURN):
+            # Same position as the JSON endpoint's, and before _STARTED is put:
+            # the handler is still blocked on that first queue item, so it has
+            # written no byte of the response and can still send a real 503.
+            # A refusal here leaves the lock to this context manager's finally.
+            await reserve(get_redis(), TURN_CAP, settings.DAILY_TURN_CAP)
             await queue.put((_STARTED, None))
             # custom -> the stage events instrumented_node writes; values -> a state
             # snapshot after each node.
@@ -436,6 +491,13 @@ async def _run_turn(state: StoryState, lock_key: str, turn_number: int,
                 raise RuntimeError("graph produced no committed turn")
     except LockBusy:
         await queue.put((_BUSY, None))
+    except CapReached as exc:
+        # Reported to the handler, not counted here: _cap_refusal counts it, the
+        # same way _conflict counts lock_busy, so one submission yields exactly
+        # one outcome whichever endpoint served it.
+        await queue.put((_CAP_REACHED, {"resets_at": exc.resets_at.isoformat()}))
+    except CapUnavailable:
+        await queue.put((_CAP_UNAVAILABLE, None))
     except asyncpg.UniqueViolationError:
         logger.info("turn conflict (lost race) game=%s turn=%s", state["game_id"], turn_number)
         TURN_OUTCOMES.labels("conflict").inc()
@@ -493,13 +555,22 @@ async def stream_turn(
     # Wait for the task to say whether it got the lock. Doing this before any byte
     # of the response is written is what lets a duplicate submit get a real 409
     # status, identical to the JSON endpoint's, instead of a 200 carrying an error.
-    first, _ = await queue.get()
+    first, first_data = await queue.get()
     if first == _BUSY:
         logger.info("turn lock busy (duplicate in flight) game=%s turn=%s", game_id, payload.turn_number)
         raise _conflict(
             "This turn is already being generated. Retry in a moment.",
             turn_count, "lock_busy",
         )
+    # A spend cap must refuse with a real HTTP status, not an `error` event inside
+    # a 200 stream: a client that only looks at the status would read "the turn
+    # started" and a cache or proxy would store a successful response. Because the
+    # task reports before _STARTED, nothing has been written yet and this is still
+    # an ordinary HTTPException.
+    if first == _CAP_REACHED:
+        raise _cap_refusal(CapReached(TURN_CAP, datetime.fromisoformat(first_data["resets_at"])))
+    if first == _CAP_UNAVAILABLE:
+        raise _cap_refusal(CapUnavailable(TURN_CAP))
 
     async def events() -> AsyncGenerator[dict, None]:
         while True:

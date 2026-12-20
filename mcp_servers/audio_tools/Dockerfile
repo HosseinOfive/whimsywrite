@@ -8,7 +8,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py metrics.py fake.py ./
+# spend_caps.py is the twin of gateway/services/spend_caps.py; see either file.
+COPY main.py metrics.py fake.py spend_caps.py ./
 
 
 ENV MCP_HOST=0.0.0.0 \

@@ -106,7 +106,13 @@ OUTCOMES = ("ok", "error")
 # lie. They also carry information the HTTP metric cannot: status is grouped to
 # 4xx there, so a 404 and a 409 are indistinguishable.
 TURN_RESULTS = ("completed", "replayed", "lock_busy", "conflict", "failed",
-                "not_found", "already_ended")
+                "not_found", "already_ended",
+                # Refused by the daily turn cap, and refused because the cap
+                # could not be checked. Both are submissions that spent nothing,
+                # and they are kept apart because they mean different things to
+                # an operator: the first is the budget working, the second is
+                # Redis being down.
+                "cap_reached", "cap_unavailable")
 
 # "unknown" guards should_end arriving with no ending_type: that would be a bug,
 # and a bounded extra value surfaces it instead of crashing on labels(None).
@@ -167,3 +173,34 @@ def timed_node(agent: str):
                 )
         return wrapper
     return decorator
+
+# --- Spend caps (Phase 9 step 2) ---
+#
+# Low cardinality on purpose: `cap` is one of a fixed pair and `reason` one of
+# two. No user id, no game id, no tier. A refusal series per user would let an
+# open-registration site create unbounded time series -- a denial of service
+# against the monitoring rather than the app, and the classic way a metrics
+# bill outgrows the thing it measures.
+CAP_REFUSALS = Counter(
+    "sf2_spend_cap_refusals_total",
+    "Requests refused by a daily spend cap",
+    ["cap", "reason"],       # reason = cap_reached | redis_unavailable
+)
+
+# A gauge, not a counter: it answers "how much of today is gone", which goes
+# down at midnight. Set on each successful reservation from the value Redis
+# returned, so it reports what the counter actually holds rather than what this
+# process believes -- several gateway replicas share one counter.
+CAP_USED = Gauge(
+    "sf2_spend_cap_used",
+    "Units of today's allowance consumed, as last observed",
+    ["cap"],
+)
+
+CAP_NAMES = ("daily_turns", "daily_narration")
+CAP_REFUSAL_REASONS = ("cap_reached", "redis_unavailable")
+
+for _cap in CAP_NAMES:
+    CAP_USED.labels(_cap)
+    for _reason in CAP_REFUSAL_REASONS:
+        CAP_REFUSALS.labels(_cap, _reason)

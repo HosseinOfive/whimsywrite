@@ -9,6 +9,7 @@ from uuid import UUID
 import redis.asyncio as redis
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from openai import AsyncOpenAI
 import asyncio
 import logging
@@ -17,6 +18,7 @@ import secrets
 from redis.exceptions import RedisError
 
 from fake import FAKE_LLM, fake_speech_bytes
+from spend_caps import CAP_ERROR_PREFIX, CapReached, CapUnavailable, reserve
 from metrics import AUDIO_REQUESTS, FAKE_TTS_CALLS, REDIS_FAIL_OPEN, TTS_MODEL, record_tts
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from starlette.requests import Request
@@ -36,6 +38,52 @@ if redis.call('get', KEYS[1]) == ARGV[1] then
 end
 return 0
 """
+# Narration's own daily cap, counted with the same Lua script the gateway uses
+# for turns but under its own key, because the two have very different unit
+# costs: narrating one 80-word segment costs about $0.0078 at gpt-4o-mini-tts's
+# $0.015/minute, which is roughly 1.5x the ~$0.0053 of the turn that produced it.
+# A shared cap would let audio quietly eat the turn budget.
+NARRATION_CAP = "daily_narration"
+
+
+def _narration_cap_limit() -> int:
+    """Parsed here, not in a config module, because audio-tools has none -- and
+    parsed with the SAME strictness as gateway/config.py's required_int, for the
+    same reason: every lax reading of a cap fails in the expensive direction.
+
+    The allowlist is the project-wide one: outside development and test the
+    variable must be set, or the server refuses to start.
+    """
+    raw = os.getenv("DAILY_NARRATION_CAP")
+    app_env = os.getenv("APP_ENV", "")
+    is_dev = app_env in ("development", "test")
+    if raw is None or raw.strip() == "":
+        if is_dev:
+            return 10_000   # far above anything dev or the e2e suite can reach
+        raise RuntimeError(
+            f"DAILY_NARRATION_CAP is not set and APP_ENV={app_env or '<unset>'} "
+            f"is not one of ['development', 'test']; refusing to start."
+        )
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        raise RuntimeError(
+            f"DAILY_NARRATION_CAP={raw!r} is not an integer "
+            f"(APP_ENV={app_env or '<unset>'}); refusing to start."
+        ) from None
+    if value < 1:
+        raise RuntimeError(
+            f"DAILY_NARRATION_CAP={value} is below the minimum of 1 "
+            f"(APP_ENV={app_env or '<unset>'}); a cap of 0 or less is refused "
+            f"rather than read as 'unlimited'. Refusing to start."
+        )
+    return value
+
+
+# Resolved at import, so a bad value kills the container on boot rather than on
+# the first premium reader's narration.
+DAILY_NARRATION_CAP = _narration_cap_limit()
+
 AUDIO_DIR = Path(os.getenv("AUDIO_DIR", "/audio"))
 CACHE_TTL_SECONDS = 24 * 60 * 60
 
@@ -150,6 +198,25 @@ async def generate_narration(
         result = "hit_after_lock"
         if not path.exists():
             result = "generated"
+            # THE confirmed cache miss, and the only branch that spends money.
+            # Everything above -- the index hit, the file hit, the wait for
+            # another request's generation, and this double-check itself -- is
+            # free, so none of it may consume the day's allowance. Reserving at
+            # the top of the tool instead would have cache hits exhausting a cap
+            # that no TTS call was ever made against.
+            #
+            # Reserved on the FAKE path too. The end-to-end suite then exercises
+            # the real mechanism rather than leaving it dead code that first runs
+            # in production; the dev default is far above what the suite can
+            # reach, so it cannot trip by accident.
+            try:
+                await reserve(cache, NARRATION_CAP, DAILY_NARRATION_CAP)
+            except CapReached as exc:
+                raise ToolError(
+                    f"{CAP_ERROR_PREFIX}daily_narration_cap:{exc.resets_at.isoformat()}"
+                ) from None
+            except CapUnavailable:
+                raise ToolError(f"{CAP_ERROR_PREFIX}narration_unavailable") from None
             logger.info("TTS generate %s", turn_id)
             if FAKE_LLM:
                 FAKE_TTS_CALLS.labels("generate_narration").inc()
