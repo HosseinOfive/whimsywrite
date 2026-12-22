@@ -1,123 +1,27 @@
-"""Gateway configuration, resolved once at import time and fail-closed.
+"""Gateway configuration: the Settings object the gateway reads.
 
-Two rules, both learned from Phase 8's bugs I and J:
+The fail-closed primitives this builds on -- the {"development", "test"}
+allowlist, `required`, `required_bool`, `required_int` -- moved to
+gateway/env.py in Phase 9 step 3, so that gateway/migrate.py could use them in
+a container that must NOT be given JWT_SECRET. See that module for the full
+reasoning. They are re-exported here, so `from gateway.config import required`
+keeps working and no caller had to change.
 
-1. The environment allowlist is {"development", "test"}. Every other APP_ENV
-   value -- missing, empty, misspelled, "staging", "prod" -- counts as
-   production. A guard keyed on `== "production"` trusts every host to announce
-   itself, and the host that forgets to (Elastic Beanstalk, a fresh ECS task
-   definition, an unfinished k8s manifest) is exactly the one at risk.
-
-2. A dev default is a convenience for development, never a fallback for
-   production. Outside the allowlist a required variable must be set, or the
-   process refuses to start. `dev_secret_change_me` sitting in a public repo is
-   an admin token anyone can sign; it must be impossible to deploy.
-
-There is deliberately no load_dotenv() here. A .env reaching an image would
-silently re-supply every dev default and defeat rule 2, so the file is excluded
-from all nine build contexts (.dockerignore) AND never read by the runtime.
-Host-side scripts that want .env load it explicitly themselves; see
-scripts/seed_genres.py.
+Everything below resolves at import time. That is deliberate: a misconfigured
+deployment fails at startup with a named variable, not on the first request
+that happens to need it.
 """
 import os
 
-_DEV_ENVS = frozenset({"development", "test"})
-
-# No default. An unset APP_ENV must not resolve to a permitted value -- that is
-# bug J, and compose re-opened it one layer up with ${APP_ENV:-development}.
-APP_ENV = os.getenv("APP_ENV", "")
-IS_DEV = APP_ENV in _DEV_ENVS
-
-
-def _env_label() -> str:
-    return APP_ENV or "<unset>"
-
-
-def required(name: str, dev_default: str, *, min_length: int = 0) -> str:
-    """The variable, or `dev_default` under development/test. Otherwise refuse.
-
-    Never interpolates the VALUE into the error: these are secrets, and a
-    RuntimeError goes to the container logs, which are not a secret store.
-    """
-    value = os.getenv(name) or ""
-    if not value:
-        if IS_DEV:
-            return dev_default
-        raise RuntimeError(
-            f"{name} is not set and APP_ENV={_env_label()} is not one of "
-            f"{sorted(_DEV_ENVS)}; refusing to start."
-        )
-    if len(value) < min_length and not IS_DEV:
-        raise RuntimeError(
-            f"{name} is shorter than the required {min_length} characters "
-            f"(APP_ENV={_env_label()}); refusing to start."
-        )
-    return value
-
-
-def required_bool(name: str, *, dev_default: bool, prod_value: bool) -> bool:
-    """Strictly `true` or `false`. In production it must be `prod_value`.
-
-    Strict because the quiet failure is the dangerous one: COOKIE_SECURE=yes
-    parsed by truthiness is True, parsed by `== "true"` is False, and the second
-    reading ships the session cookie over plain HTTP. A value we cannot read is
-    an error, not a guess.
-    """
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        if IS_DEV:
-            return dev_default
-        return prod_value
-    if raw not in ("true", "false"):
-        raise RuntimeError(
-            f"{name}={raw!r} is not 'true' or 'false' (APP_ENV={_env_label()}); "
-            f"refusing to start."
-        )
-    parsed = raw == "true"
-    if not IS_DEV and parsed is not prod_value:
-        raise RuntimeError(
-            f"{name}={raw} is not permitted when APP_ENV={_env_label()} "
-            f"(it must be {str(prod_value).lower()}); refusing to start."
-        )
-    return parsed
-
-
-def required_int(name: str, *, dev_default: int, minimum: int = 1) -> int:
-    """A positive integer, or `dev_default` under development/test. Otherwise refuse.
-
-    Strict for the same reason required_bool is. These are spend caps, and every
-    sloppy reading of a cap fails in the expensive direction: int("") raises,
-    int("abc") raises, and a try/except that swallowed either would hand back a
-    default -- i.e. a host with a typo in its cap would run UNCAPPED while
-    reporting a cap. A value we cannot read is an error, not a guess.
-
-    `minimum` is 1, not 0. A cap of 0 is not "no spending allowed", it is almost
-    certainly someone meaning "unlimited", and guessing which they meant is the
-    one thing this module must never do. If a deployment genuinely wants nothing
-    served, it stops the service.
-    """
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
-        if IS_DEV:
-            return dev_default
-        raise RuntimeError(
-            f"{name} is not set and APP_ENV={_env_label()} is not one of "
-            f"{sorted(_DEV_ENVS)}; refusing to start."
-        )
-    try:
-        value = int(raw.strip())
-    except ValueError:
-        raise RuntimeError(
-            f"{name}={raw!r} is not an integer (APP_ENV={_env_label()}); "
-            f"refusing to start."
-        ) from None
-    if value < minimum:
-        raise RuntimeError(
-            f"{name}={value} is below the minimum of {minimum} "
-            f"(APP_ENV={_env_label()}); a cap of 0 or less is refused rather "
-            f"than read as 'unlimited'. Refusing to start."
-        )
-    return value
+from gateway.env import (  # noqa: F401  (re-exported for existing callers)
+    APP_ENV,
+    IS_DEV,
+    _DEV_ENVS,
+    _env_label,
+    required,
+    required_bool,
+    required_int,
+)
 
 
 class Settings:
