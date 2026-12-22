@@ -174,9 +174,63 @@ jobs:
       - name: Nothing was bought, and the fake was reached
         run: ./scripts/check_no_real_spend.sh
 
-      - name: Container logs, on failure
+      # Diagnostics, because the first run of this job cost a local reproduction
+      # to read. It failed with every registering test reporting "WhimsyWrite
+      # couldn't be reached" in 1.4s -- which says the browser got a 500 and
+      # nothing about why. The answer was one line in the api log
+      # (`relation "users" does not exist`) that the job never showed anyone.
+      #
+      # `ps -a`, not `ps`: a one-shot service that exited, or a container that
+      # died during startup, is invisible to `ps` and is exactly what you need
+      # to see. `--no-color` because the artefact is read in a text editor, not
+      # a terminal.
+      - name: Collect container state and logs
         if: failure()
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml logs --tail 120
+        run: |
+          mkdir -p ci-diagnostics
+          compose() {
+            docker compose -f docker-compose.yml -f docker-compose.e2e.yml "$@"
+          }
+          compose ps -a > ci-diagnostics/compose-ps.txt 2>&1 || true
+          compose logs --no-color --timestamps > ci-diagnostics/all-services.log 2>&1 || true
+          # Per service as well as combined: the combined log interleaves nine
+          # services and the useful traceback is usually one of them.
+          for svc in $(compose config --services); do
+            compose logs --no-color --timestamps "$svc" \
+              > "ci-diagnostics/${svc}.log" 2>&1 || true
+          done
+          ls -la ci-diagnostics
+
+      - name: Container state and logs, inline
+        if: failure()
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml ps -a
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml logs --tail 60 api
+
+      - name: Upload container diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-diagnostics-${{ github.sha }}
+          path: ci-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
+
+      # The suite is configured with trace: retain-on-failure and screenshot:
+      # only-on-failure, so these exist exactly when they are wanted. A trace
+      # opens in `npx playwright show-trace` with the DOM, the network log and
+      # a filmstrip, which answers "what did the browser actually see" without
+      # another run.
+      - name: Upload Playwright traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-playwright-${{ github.sha }}
+          path: |
+            web/test-results/
+            web/playwright-report/
+          if-no-files-found: warn
+          retention-days: 7
 
   # ───────────────────────────────────────────────────────────────────────────
   images:
