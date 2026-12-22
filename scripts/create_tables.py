@@ -1,26 +1,41 @@
-"""
-Creates the  database schema.
-Run this once against a fresh database to build all five tables.
+"""Apply the schema from the host, against whatever .env points at.
 
-Usage (from project root, with gateway venv active):
     python scripts/create_tables.py
+
+The DDL ITSELF IS NO LONGER HERE. It lives in gateway/migrations/*.sql, which
+is what the one-shot `migrate` service applies in development, CI and
+production. This script is the host-side door to the same files, for the case
+where you want to migrate a database without bringing the stack up -- pointing
+at an RDS endpoint from a laptop, say.
+
+Phase 9 step 3 moved it. The schema used to be a Python string in this file and
+was applied BY HAND, which is why a fresh Postgres volume in CI came up with no
+tables at all and every registration 500ed with `relation "users" does not
+exist`. Two copies of a schema diverge the first time someone is in a hurry; one
+copy, applied by something the stack runs on every boot, cannot.
+
+The ordinary way to migrate is now:
+
+    docker compose up -d                       # migrate runs, then api waits for it
+    docker compose run --rm migrate            # or on demand, idempotently
 """
 import asyncio
 import os
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import asyncpg
 from dotenv import load_dotenv
 
+ROOT = Path(__file__).resolve().parent.parent
+MIGRATIONS = ROOT / "gateway" / "migrations"
+
 # A host-side script, so it loads .env explicitly and by path. The gateway no
 # longer does: a .env reaching an image would re-supply the dev defaults that
-# gateway/config.py exists to refuse.
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+# gateway/env.py exists to refuse.
+load_dotenv(ROOT / ".env")
 
-# One DSN, not five parts -- the same variable the gateway and character-tools
-# read. The hard-coded dev password this replaced was a credential in the repo
-# that a mis-set environment would silently fall back to.
 DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
     raise SystemExit(
@@ -29,72 +44,29 @@ if not DATABASE_URL:
         "    python scripts/create_tables.py"
     )
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    email VARCHAR(255) UNIQUE NOT NULL,
-    password_hash VARCHAR(255) NOT NULL,
-    tier VARCHAR(20) DEFAULT 'free',
-    created_at TIMESTAMP DEFAULT NOW(),
-    updated_at TIMESTAMP DEFAULT NOW()
-);
 
-CREATE TABLE IF NOT EXISTS genres (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name VARCHAR(100) NOT NULL,
-    description TEXT,
-    tier_required VARCHAR(20) DEFAULT 'free',
-    created_at TIMESTAMP DEFAULT NOW()
-);
+async def main() -> int:
+    files = sorted(MIGRATIONS.glob("*.sql"))
+    if not files:
+        raise SystemExit(f"no .sql files in {MIGRATIONS}")
 
-CREATE TABLE IF NOT EXISTS games (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
-    genre_id UUID REFERENCES genres(id),
-    title VARCHAR(255) NOT NULL,
-    progress INTEGER DEFAULT 0,
-    status VARCHAR(20) DEFAULT 'active',
-    created_at TIMESTAMP DEFAULT NOW(),
-    updated_at TIMESTAMP DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS agent_states (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    game_id UUID REFERENCES games(id) ON DELETE CASCADE,
-    world_facts JSONB DEFAULT '[]',
-    characters JSONB DEFAULT '[]',
-    turn_count INTEGER DEFAULT 0,
-    updated_at TIMESTAMP DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS turns (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    game_id UUID NOT NULL REFERENCES games(id) ON DELETE CASCADE,
-    turn_number INTEGER NOT NULL,
-    user_choice TEXT,
-    story_segment TEXT NOT NULL,
-    choices JSONB NOT NULL,
-    progress_delta INTEGER DEFAULT 0,
-    created_at TIMESTAMP DEFAULT NOW(),
-    CONSTRAINT turns_game_turn_unique UNIQUE (game_id, turn_number)
-);
-
-ALTER TABLE games ADD COLUMN IF NOT EXISTS ending_summary TEXT;
-ALTER TABLE games ADD COLUMN IF NOT EXISTS ending_type VARCHAR(20);
-"""
-
-async def main():
     conn = await asyncpg.connect(DATABASE_URL)
     # Host and database only. Never print the DSN itself: it carries the password.
     target = urlsplit(DATABASE_URL)
     print(f"Connected to {target.path.lstrip('/')} at {target.hostname}:{target.port}")
     try:
-        await conn.execute(SCHEMA)
-        print("Schema created (or already existed). All five tables are ready.")
+        # One transaction, as gateway/migrate.py does: Postgres has
+        # transactional DDL, so a failure halfway leaves nothing half-applied.
+        async with conn.transaction():
+            for path in files:
+                await conn.execute(path.read_text())
+                print(f"applied {path.name}")
+        print("Schema and reference data are up to date (or already were).")
     finally:
         await conn.close()
         print("Connection closed.")
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

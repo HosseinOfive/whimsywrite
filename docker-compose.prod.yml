@@ -87,6 +87,20 @@ services:
         condition: service_started
         required: true
 
+  # The one-shot migration. Pinned by SHA like everything else, so the schema a
+  # deploy applies is the schema that commit's gateway expects -- the two can
+  # never be built from different commits, because they are the same commit.
+  migrate:
+    build: !reset null
+    image: ${ECR_REGISTRY}/sf2-migrate:${IMAGE_TAG}
+    environment:
+      APP_ENV: production
+      DATABASE_URL: ${DATABASE_URL}
+    depends_on:
+      db:
+        condition: service_healthy
+        required: true
+
   story-tools:
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-story-tools:${IMAGE_TAG}

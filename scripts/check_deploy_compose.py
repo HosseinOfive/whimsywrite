@@ -89,7 +89,12 @@ EDGE_PORTS = frozenset({"80", "443"})
 # through step 2, when production meant RDS and ElastiCache; caddy is profiled
 # off in the BASE file so development binds nothing to 80. All three have to be
 # requested by the production override. See rule 5.
-MUST_START = ("caddy", "db", "redis")
+MUST_START = ("caddy", "db", "redis", "migrate")
+
+# Which services must WAIT for the migration, and therefore cannot be started by
+# a compose file that forgot it. See rule 13.
+SCHEMA_DEPENDENTS = ("api", "character-tools")
+MIGRATE_CONDITION = "service_completed_successfully"
 
 # Persistent state, and which service owns it. Declaring the volume is half the
 # property: a volume nobody mounts is a volume that is not keeping anything.
@@ -373,6 +378,45 @@ def check(path: Path) -> list[str]:
             fails.append(
                 f"{owner} does not mount {volume}, so its state would live in "
                 f"the container's writable layer and vanish with it"
+            )
+
+    # 13. The services that read the schema WAIT for the migration.
+    #
+    #     Rule 5 already asserts `migrate` is in the file and starts by default.
+    #     This is the other half, and it is the half that failed: a migrate
+    #     service nobody depends on runs in parallel with the gateway, and the
+    #     gateway's first request still arrives before `users` exists. The
+    #     symptom is the one Phase 9 step 3's first CI run produced -- every
+    #     registration 500s with `relation "users" does not exist` while every
+    #     container reports healthy.
+    #
+    #     The condition must be service_completed_successfully, not
+    #     service_started: a migration that STARTED proves nothing, and a
+    #     migration that FAILED must stop the stack coming up rather than let it
+    #     come up broken.
+    for name in SCHEMA_DEPENDENTS:
+        svc = services.get(name)
+        if svc is None:
+            fails.append(f"{name} is missing from the rendered file")
+            continue
+        dep = (svc.get("depends_on") or {}).get("migrate")
+        if dep is None:
+            fails.append(
+                f"{name} does not depend on `migrate`, so it can start before "
+                f"the schema exists -- every request touching the database "
+                f"would 500 while the container reports healthy"
+            )
+        elif dep.get("condition") != MIGRATE_CONDITION:
+            fails.append(
+                f"{name} depends on `migrate` with condition "
+                f"{dep.get('condition')!r}, expected {MIGRATE_CONDITION!r}; a "
+                f"migration that merely started proves nothing, and one that "
+                f"failed must stop the stack rather than let it come up broken"
+            )
+        elif dep.get("required") is False:
+            fails.append(
+                f"{name}'s dependency on `migrate` is required: false, so a "
+                f"missing migrate service would be silently skipped"
             )
 
     return fails

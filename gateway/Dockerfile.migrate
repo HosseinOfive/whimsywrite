@@ -1,0 +1,39 @@
+# The one-shot migration image.
+#
+# Same build context as the gateway, so it can reuse gateway/env.py -- the
+# fail-closed primitives -- without a second copy of the {development, test}
+# allowlist. It installs asyncpg and NOTHING else: gateway/env.py imports only
+# `os`, and gateway/migrate.py imports only asyncpg and the standard library.
+# The full gateway image carries FastAPI, LangGraph, the A2A SDK and the MCP
+# client, none of which a CREATE TABLE needs.
+#
+# Why its own image rather than `command:` on sf2-api, which would need no new
+# image at all: this container runs with DATABASE_URL and nothing else, and an
+# image that cannot import gateway.config cannot be given a reason to want
+# JWT_SECRET later. The cost is one more ECR repository; the benefit is that
+# least privilege is a property of the artefact rather than of the compose file.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Pinned to the same version the gateway uses. A migration that ran under a
+# different driver than the one that will read the result is a difference
+# nobody would think to look for.
+RUN --mount=type=cache,target=/root/.cache/pip pip install --default-timeout=100 asyncpg==0.30.0
+
+# Only what it runs. Copying the whole context would pull in the gateway's
+# routers and services, which is how an image acquires imports nobody audited.
+COPY __init__.py env.py migrate.py ./gateway/
+COPY migrations ./gateway/migrations
+
+# Not `python -I`, which was the first attempt and failed immediately with
+# `No module named 'gateway'`. Isolated mode drops the working directory from
+# sys.path, and /app IS where the package lives -- so the flag meant to stop
+# something shadowing gateway.env stopped gateway.env being importable at all.
+# The isolation it offered was not worth much here anyway: this image mounts
+# nothing and sets no PYTHONPATH, so there is nothing to isolate it from. The
+# gateway image resolves `gateway.main` the same way.
+CMD ["python", "-m", "gateway.migrate"]

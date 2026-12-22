@@ -90,6 +90,44 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  # Bring the database up to this commit's schema, then exit.
+  #
+  # Phase 9 step 3's first CI run is why this exists. Every test that registered
+  # failed in 1.4s, and the api log said `relation "users" does not exist`:
+  # NOTHING in the stack had ever created the schema. It worked on every
+  # developer machine because create_tables.py and seed_genres.py had been run by
+  # hand against a volume that then persisted for months, so the gap was
+  # invisible precisely where it mattered -- a fresh volume. CI found it;
+  # production's first deploy would have found it next.
+  #
+  # In the base file, so development, CI and production bootstrap by the SAME
+  # path. A migration step that only production runs is a migration step nobody
+  # tests, and this one was already the other way round: a step only developers
+  # ran, by hand, which is how it came to be missing from the stack at all.
+  #
+  # Idempotent, so it runs on every `up`: see gateway/migrate.py, which also
+  # refuses outright to apply a migration file containing DROP, TRUNCATE or
+  # DELETE FROM.
+  migrate:
+    networks: [backend]
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile.migrate
+    environment:
+      - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
+      # DATABASE_URL and nothing else. No JWT_SECRET, no REDIS_URL, no caps:
+      # gateway/migrate.py imports gateway.env rather than gateway.config
+      # exactly so that this list can be this short.
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/storyforge
+    # One shot. `restart: no` is already the default; stated because a restart
+    # policy on a container that is SUPPOSED to exit is a common way to turn a
+    # successful migration into a crash loop.
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+
   story-tools:
     networks: [backend]
     build: ./mcp_servers/story_tools
@@ -125,6 +163,9 @@ services:
       db:
         condition: service_healthy
         required: false
+      # Reads and writes `agent_states`; same reasoning as api.
+      migrate:
+        condition: service_completed_successfully
 
   knowledge-tools:
     networks: [backend]
@@ -181,6 +222,13 @@ services:
         # Absent in production, where DATABASE_URL points at RDS. Without this,
         # compose errors out instead of starting the gateway.
         required: false
+      # The gateway's very first request touches `users`, so starting before the
+      # schema exists is not a race it can recover from -- it is a 500 on
+      # register until someone notices. service_completed_successfully means
+      # compose waits for exit 0, so a FAILED migration stops the stack coming
+      # up rather than letting it come up broken.
+      migrate:
+        condition: service_completed_successfully
       knowledge-tools:
         condition: service_started
       # Deliberately NOT depends_on grafana: prometheus scrapes this service, and
