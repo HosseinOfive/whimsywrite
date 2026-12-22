@@ -2,7 +2,7 @@
   "rules": [
     {
       "rulePriority": 1,
-      "description": "Expire untagged images after 1 day. A layer loses its tag when an immutable tag is re-pushed under a new manifest or a build is abandoned; nothing refers to it, and ECR charges for it either way.",
+      "description": "Expire untagged images after 1 day",
       "selection": {
         "tagStatus": "untagged",
         "countType": "sinceImagePushed",
@@ -15,7 +15,7 @@
     },
     {
       "rulePriority": 2,
-      "description": "Keep the 15 newest images. Rollback is a tag change, so 15 is how many commits back a rollback can reach. tagStatus any, not tagged: the tags are 40-hex commit SHAs with no common prefix, and a tagged rule needs a tagPrefixList. ECR requires an any rule to be the last one.",
+      "description": "Keep the 15 newest images",
       "selection": {
         "tagStatus": "any",
         "countType": "imageCountMoreThan",

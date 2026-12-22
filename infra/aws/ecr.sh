@@ -24,6 +24,9 @@
 #                     under a running instance.
 #   scanOnPush        Findings are free to collect and impossible to collect
 #                     retroactively for an image you have already deleted.
+# It refuses before its first AWS call if the lifecycle policy would be rejected
+# on arrival -- see check_lifecycle_policy.sh for what that cost to learn.
+#
 #   AES256            Encryption at rest with an AWS-owned key. KMS would cost
 #                     per request for no benefit here: the threat it addresses
 #                     is key custody, and nothing in this project needs it.
@@ -56,6 +59,24 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+
+# ── pre-flight: the lifecycle policy must satisfy the limits AWS ENFORCES ────
+#
+# Before anything is derived, printed or called -- in --dry-run too. This is the
+# gap the first dry run had: it validated the policy as JSON and printed the
+# put-lifecycle-policy command, and the real run then died on the FIRST
+# repository because a description was 273 characters against a server-side
+# limit of 255. The loop had already created sf2-api by then, so the account
+# was left half-configured by a script whose whole promise is idempotence.
+#
+# A dry run that cannot tell you the real run will fail is a dry run that only
+# checks spelling.
+echo "  checking the lifecycle policy against ECR's own limits:"
+if ! "${HERE}/check_lifecycle_policy.sh" "${HERE}/${LIFECYCLE_FILE}"; then
+    echo "REFUSING: ECR would reject this lifecycle policy." >&2
+    exit 1
+fi
+echo
 
 # ── the repositories ─────────────────────────────────────────────────────────
 mapfile -t REPOS < <(
@@ -203,13 +224,6 @@ ensure_repository() {
     RESULT_NOTE+=("${note}")
     printf '  %-26s %s\n' "${repo}" "${state}"
 }
-
-# The lifecycle document is sent by reference; a malformed one is a 400 from AWS
-# halfway through the loop, with some repositories done and some not.
-if ! jq -e . "${HERE}/${LIFECYCLE_FILE}" > /dev/null 2>&1; then
-    echo "REFUSING: ${HERE}/${LIFECYCLE_FILE} is not valid JSON." >&2
-    exit 1
-fi
 
 for repo in "${REPOS[@]}"; do
     ensure_repository "${repo}"
