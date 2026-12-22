@@ -1,0 +1,301 @@
+# Build every image in this stack and push it to ECR, tagged with the commit.
+#
+# Runs ONLY on the deploy branch. Three independent things say so, which is
+# deliberate rather than nervous:
+#
+#   1. the `push` trigger names the branch
+#   2. every job carries `if: github.ref == 'refs/heads/deploy/aws-ec2'`, so a
+#      workflow_dispatch from main does nothing
+#   3. the AWS OIDC trust policy's `sub` condition is StringEquals on exactly
+#      this ref, so even a workflow that somehow ran could not get credentials
+#
+# The third is the real boundary and the other two are courtesy: they fail in
+# seconds with a legible skip instead of failing at the credential exchange
+# with an AssumeRoleWithWebIdentity error. `main` is the reference
+# implementation and must not be able to deploy; see CLAUDE.md.
+name: images
+
+on:
+  push:
+    branches:
+      - deploy/aws-ec2
+  workflow_dispatch:
+
+# Nothing broader. id-token is what lets aws-actions/configure-aws-credentials
+# exchange a GitHub-minted OIDC token for short-lived AWS credentials; contents
+# is read-only because nothing here writes to the repository. In particular
+# there is no `packages` and no `actions: write`.
+permissions:
+  id-token: write
+  contents: read
+
+# One run per branch. A second push while images are building would otherwise
+# race the first to the same immutable tags -- which ECR would reject, but only
+# after both have spent several minutes building.
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  # ───────────────────────────────────────────────────────────────────────────
+  # Everything that can be decided from the repository alone, and fast.
+  verify:
+    if: github.ref == 'refs/heads/deploy/aws-ec2'
+    runs-on: ubuntu-latest
+    outputs:
+      # The build matrix, derived from the compose files rather than written
+      # here. See scripts/build_matrix.py for why: a hand-written matrix would
+      # be a second place to forget a service, and the symptom is a deploy that
+      # pulls a tag nobody pushed, hours after CI reported success.
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Render the production compose file and check it
+        run: ./scripts/render_deploy_compose.sh
+
+      - name: The spend-cap module has not drifted between its two copies
+        run: ./scripts/check_cap_twins.sh
+
+      - name: The OIDC trust policy admits one branch of one repository
+        run: python3 -I infra/aws/check_trust_policy.py infra/aws/gha-trust-policy.json
+
+      - name: The ECR lifecycle policy is within the limits AWS enforces
+        run: ./infra/aws/check_lifecycle_policy.sh
+
+      - name: Derive the build matrix
+        id: matrix
+        run: |
+          python3 -I scripts/build_matrix.py
+          echo "matrix=$(python3 -I scripts/build_matrix.py --json)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: web
+        run: npx tsc --noEmit
+
+      - name: Lint
+        working-directory: web
+        run: npm run lint
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # The faked end-to-end suite: the real gateway, the real agents, the real
+  # LangGraph, Redis locks, Postgres, SSE and UI, with only the three MCP tool
+  # servers answering from canned data.
+  #
+  # A separate job rather than more steps in `verify`, because it is the long
+  # pole: thirteen images built from source plus a browser download, against
+  # `verify`'s couple of minutes. `images` needs both, so the gating property is
+  # identical -- nothing is pushed unless this passes -- and a lint error now
+  # reports in two minutes instead of fifteen.
+  #
+  # IT NEEDS NO APPLICATION SECRETS. docker-compose.e2e.yml blanks the OpenAI
+  # and Pinecone credentials, and the suite passing is the evidence that nothing
+  # reaches for them. The values written below are throwaway strings for
+  # Postgres, Redis and JWT signing inside a container that lives for the
+  # duration of this job; they are not secrets and must never be read from
+  # `secrets`. If this job ever genuinely needs one, that is a finding to report
+  # rather than a secret to add.
+  e2e:
+    if: github.ref == 'refs/heads/deploy/aws-ec2'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Write a throwaway environment (no secrets; see the job comment)
+        run: |
+          cat > .env <<'EOF'
+          APP_ENV=development
+          COMPOSE_PROFILES=localdata
+          POSTGRES_PASSWORD=ci-throwaway-postgres
+          REDIS_PASSWORD=ci-throwaway-redis
+          JWT_SECRET=ci-throwaway-jwt-secret-at-least-32-chars
+          JWT_EXPIRY_HOURS=24
+          OPENAI_API_KEY=
+          PINECONE_API_KEY=
+          PINECONE_HOST=
+          PINECONE_INDEX=ci
+          GRAFANA_PASSWORD=ci-throwaway-grafana
+          DAILY_TURN_CAP=1000
+          DAILY_NARRATION_CAP=1000
+          SITE_DOMAIN=localhost
+          EOF
+
+      - name: Bring up the faked stack
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml up -d --build --wait
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Install the browser
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      # Against the CONTAINERISED web on 3002, not the suite's own `next start`.
+      # That is the artefact this workflow is about to push, so it is the one
+      # worth testing: it exercises the Dockerfile, the standalone output, the
+      # hand-copied .next/static and public/, HOSTNAME=0.0.0.0 and the non-root
+      # user -- none of which `next start` from source touches. It also saves a
+      # second full Next build in a job that has already done one inside Docker.
+      - name: Play through the suite
+        working-directory: web
+        env:
+          E2E_BASE_URL: http://127.0.0.1:3002
+        run: npm run e2e
+
+      # The assertion that makes "free" a measurement rather than a claim: every
+      # sf2_llm_cost_usd_total series is zero AND the fake was actually
+      # exercised. Phase 9 step 1 reported the first half without measuring it
+      # while a lore planner above the metrics layer bought real completions.
+      - name: Nothing was bought, and the fake was reached
+        run: ./scripts/check_no_real_spend.sh
+
+      - name: Container logs, on failure
+        if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml logs --tail 120
+
+  # ───────────────────────────────────────────────────────────────────────────
+  images:
+    needs: [verify, e2e]
+    if: github.ref == 'refs/heads/deploy/aws-ec2'
+    runs-on: ubuntu-latest
+    strategy:
+      # Every image is independent, and a failure in one should not hide the
+      # state of the other twelve -- which matters because ECR tags are
+      # immutable, so a partial push has to be understood before it is retried.
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.verify.outputs.matrix) }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Assume the deploy role by OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          # A repository VARIABLE, not a secret: it is an identifier, and the
+          # thing that makes it safe is the trust policy on the other end, not
+          # the obscurity of the ARN. There are no AWS access keys anywhere in
+          # this repository or its settings.
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push ${{ matrix.repo }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.context }}/${{ matrix.dockerfile }}
+          # A t3 is x86. arm64 here would mean QEMU on an x86 runner, which is
+          # slow enough to change how often anyone deploys.
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ matrix.repo }}:${{ github.sha }}
+          # web's API_ORIGIN, which is fixed at BUILD time because it lands in
+          # .next/routes-manifest.json. Comes from the compose file's own
+          # build.args, so there is one value, not two that have to agree.
+          build-args: ${{ matrix.build_args }}
+          cache-from: type=gha,scope=${{ matrix.repo }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.repo }}
+          # ONE MANIFEST PER TAG, and this is not cosmetic.
+          #
+          # With either of these enabled BuildKit pushes an image INDEX: the
+          # platform manifest plus an attestation manifest, with the SHA tag on
+          # the index and nothing on its children. The lifecycle policy's
+          # "expire untagged after 1 day" rule would then collect the pieces the
+          # index still points at, leaving a tag that resolves to nothing. The
+          # symptom appears a day after a green deploy, on the next
+          # `docker compose pull`, and looks like registry corruption.
+          #
+          # Single-platform builds with no attestations give one manifest per
+          # tag, and the lifecycle rule is safe by construction.
+          provenance: false
+          sbom: false
+
+  # ───────────────────────────────────────────────────────────────────────────
+  bundle:
+    needs: images
+    if: github.ref == 'refs/heads/deploy/aws-ec2'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Derived from the role ARN rather than fetched: this job needs no AWS
+      # credentials at all, and asking for them to learn a hostname that is
+      # already written in a repository variable would be a privilege nobody
+      # needs. arn:aws:iam::<account>:role/<name> -> field 5.
+      - name: Work out the registry hostname
+        id: registry
+        # Passed through env rather than interpolated into the script. The value
+        # is a repository variable only a maintainer can set, so this is not a
+        # live injection path -- but `${{ }}` inside `run:` is textual
+        # substitution before the shell ever sees it, and the habit of never
+        # doing it is worth more than the one exception.
+        env:
+          ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+        run: |
+          account="$(cut -d: -f5 <<<"${ROLE_ARN}")"
+          if [[ ! "${account}" =~ ^[0-9]{12}$ ]]; then
+            echo "AWS_ROLE_ARN does not look like a role ARN; got account '${account}'" >&2
+            exit 1
+          fi
+          echo "host=${account}.dkr.ecr.${AWS_REGION}.amazonaws.com" >> "$GITHUB_OUTPUT"
+
+      - name: Render, then substitute ONLY the two image variables
+        env:
+          ECR_REGISTRY: ${{ steps.registry.outputs.host }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          ./scripts/render_deploy_compose.sh
+          cp deploy/docker-compose.yml deploy/docker-compose.render.yml
+          # The allowlist is the whole point. A bare `envsubst` substitutes
+          # EVERY variable it finds from this job's environment, and the result
+          # is a valid compose file with values written in, uploaded as an
+          # artefact anyone with read access to the run can download. Images
+          # are pinned because the bundle must say what runs; everything else
+          # stays a reference the instance's own env file fills in.
+          envsubst '${ECR_REGISTRY} ${IMAGE_TAG}' \
+            < deploy/docker-compose.render.yml \
+            > deploy/docker-compose.yml
+
+      - name: Check the bundle
+        run: |
+          python3 -I scripts/check_deploy_compose.py --bundle \
+            deploy/docker-compose.yml --against deploy/docker-compose.render.yml
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deploy-compose-${{ github.sha }}
+          path: deploy/docker-compose.yml
+          if-no-files-found: error

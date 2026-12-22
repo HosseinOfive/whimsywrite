@@ -1,6 +1,15 @@
 """Refuse to ship a rendered production compose file that is wrong.
 
     python3 -I scripts/check_deploy_compose.py deploy/docker-compose.yml
+    python3 -I scripts/check_deploy_compose.py --bundle deploy/docker-compose.yml \
+        --against deploy/docker-compose.render.yml
+
+--bundle adds the two rules that apply only AFTER CI substitutes ECR_REGISTRY
+and IMAGE_TAG: every image we build is pinned to a full commit SHA, and nothing
+else was substituted. It needs --against, the unsubstituted render the bundle
+was made from, because "what did the substitution change" is a question only
+those two files together can answer. The render itself must FAIL rule B1, which
+is why these are a separate mode rather than two more rules.
 
 Run with -I so nothing on the host's PYTHONPATH or user site dir can shadow an
 import. No third-party dependency: the structure comes from
@@ -98,6 +107,26 @@ DSN_VARS = {
     "character-tools": ("DATABASE_URL",),
     "audio-tools": ("REDIS_URL",),
 }
+
+
+# ── bundle mode ──────────────────────────────────────────────────────────────
+# The artefact CI uploads is the rendered file with EXACTLY TWO variables
+# substituted. Everything else must still be a ${VAR} the instance's env file
+# fills in at `up` time.
+BUNDLE_SUBSTITUTED = frozenset({"ECR_REGISTRY", "IMAGE_TAG"})
+
+# <account>.dkr.ecr.<region>.amazonaws.com/sf2-<svc>:<40 hex>. Deliberately
+# strict about all three parts: a short SHA, a `latest`, or an unresolved
+# ${IMAGE_TAG} each produce a bundle that either does not deploy or deploys
+# something nobody can name afterwards.
+BUNDLE_IMAGE_RE = re.compile(
+    r"^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/sf2-[a-z0-9-]+:[0-9a-f]{40}$"
+)
+
+# Credential shapes that would be unmistakable in a diff and invisible in a
+# 400-line YAML file. Same patterns render_deploy_compose.sh greps for; checked
+# again here because the bundle passes through envsubst after that script ran.
+CREDENTIAL_RE = re.compile(r"(sk-[A-Za-z0-9_-]{20,}|pcsk_[A-Za-z0-9_-]{20,})")
 
 
 def port_pair(spec) -> tuple[str, str]:
@@ -349,6 +378,111 @@ def check(path: Path) -> list[str]:
     return fails
 
 
+def check_bundle(path: Path, reference: Path, root: Path) -> list[str]:
+    """The two rules that apply only to the substituted deploy bundle.
+
+    `reference` is the UNSUBSTITUTED render the bundle was made from. Both are
+    needed, and the first attempt at rule B2 shows why: compared against the
+    compose SOURCES, four variables look like they were substituted when they
+    were never in the render to begin with -- APP_ENV and MAX_TURNS_FREE are
+    replaced by literals in docker-compose.prod.yml, GRAFANA_ROOT_URL is
+    overridden, and WEB_HOST_PORT belongs to a ports list production resets.
+    The precise question is not "which variables does the repository mention"
+    but "what did the substitution change", and only the render can answer it.
+
+    Not folded into check(): the render must FAIL rule B1, since its images are
+    still ${ECR_REGISTRY}/...:${IMAGE_TAG}, and the render is a legitimate
+    artefact in its own right -- it is what the local rehearsal uses.
+    """
+    doc = load(path)
+    services: dict[str, dict] = doc.get("services") or {}
+    raw = path.read_text()
+    fails: list[str] = []
+
+    if not reference.is_file():
+        return [f"no reference render at {reference}; rule B2 cannot run without it"]
+
+    # Which services production pulls from OUR registry, as docker-compose.prod.yml
+    # declares them. The rest (db, redis) run pinned upstream images and are held
+    # to a different, weaker standard: an explicit tag that is not `latest`.
+    prod = root / "docker-compose.prod.yml"
+    ours = set(re.findall(r"\$\{ECR_REGISTRY\}/([a-z0-9-]+):", prod.read_text()))
+
+    # B1. Every image we build is pinned to a full commit SHA in our registry.
+    #
+    #     "The tag is the commit" is the claim the whole pipeline rests on:
+    #     rollback is a tag change, and what runs is what CI tested. A `latest`
+    #     breaks both -- the instance would pull whatever was pushed last, which
+    #     is not necessarily what this bundle was built from. An unresolved
+    #     ${IMAGE_TAG} is worse: compose would resolve it from the instance's
+    #     own env file, so the bundle would not say what runs.
+    for name, svc in sorted(services.items()):
+        image = str(svc.get("image") or "")
+        if not image:
+            fails.append(f"{name} has no image: in the bundle")
+            continue
+
+        if f"sf2-{name}" in ours:
+            if BUNDLE_IMAGE_RE.match(image):
+                continue
+            why = "is not <registry>/sf2-<svc>:<40-hex commit sha>"
+            if "${" in image:
+                why = ("still contains an unsubstituted variable; the instance "
+                       "would resolve it from its own env file, so the bundle "
+                       "would not say what runs")
+            elif image.endswith(":latest"):
+                why = ("is tagged latest; rollback is a tag change and `latest` "
+                       "is not a tag you can roll back to")
+            fails.append(f"{name}.image {image!r} {why}")
+        else:
+            # Upstream (postgres, redis). Not ours to tag by SHA, but it must
+            # still be a specific version: `postgres:latest` would move under a
+            # running stack on the next pull, and a major version change there
+            # is a data migration nobody asked for.
+            tag = image.rpartition(":")[2] if ":" in image.rpartition("/")[2] else ""
+            if not tag or tag == "latest":
+                fails.append(
+                    f"{name}.image {image!r} is an upstream image with no "
+                    f"specific version; it would move under a running stack"
+                )
+
+    # B2. The substitution touched ECR_REGISTRY and IMAGE_TAG and NOTHING else.
+    #
+    #     This is the real content of "no secret value appears in the file". A
+    #     bare `envsubst` substitutes EVERY variable it finds from the
+    #     environment -- and that environment holds whatever the workflow put
+    #     there. The symptom is not an error: it is a perfectly valid compose
+    #     file with the secrets written out, uploaded as a build artefact that
+    #     anyone with read access to the run can download.
+    #
+    #     Checked as absence-of-reference, never as presence-of-secret, because
+    #     a secret's VALUE is precisely what this script must never be given.
+    #     If ${JWT_SECRET} is no longer a reference, something replaced it, and
+    #     nothing in this pipeline legitimately could.
+    before = set(VAR_IN_COMPOSE_RE.findall(reference.read_text()))
+    after = set(VAR_IN_COMPOSE_RE.findall(raw))
+
+    for var in sorted(before - after - BUNDLE_SUBSTITUTED):
+        fails.append(
+            f"${{{var}}} was a reference in the render and is not in the bundle; "
+            f"only {sorted(BUNDLE_SUBSTITUTED)} may be substituted, so something "
+            f"wrote a value in -- check the envsubst allowlist"
+        )
+    for var in sorted(after & BUNDLE_SUBSTITUTED):
+        fails.append(
+            f"${{{var}}} was NOT substituted; images are meant to be pinned in "
+            f"the bundle, not resolved on the instance"
+        )
+    for var in sorted(after - before):
+        fails.append(f"${{{var}}} appears in the bundle but not in the render")
+
+    if CREDENTIAL_RE.search(raw):
+        # Never print the match.
+        fails.append("the bundle contains something shaped like a live API key")
+
+    return fails
+
+
 COMPOSE_FILES = ("docker-compose.yml", "docker-compose.prod.yml")
 VAR_IN_COMPOSE_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
 
@@ -387,22 +521,39 @@ def check_env_example(root: Path) -> list[str]:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
+    argv = sys.argv[1:]
+    bundle = "--bundle" in argv
+    reference = None
+    if "--against" in argv:
+        i = argv.index("--against")
+        try:
+            reference = Path(argv[i + 1])
+        except IndexError:
+            print("--against needs the path of the unsubstituted render")
+            return 2
+        argv = argv[:i] + argv[i + 2:]
+    args = [a for a in argv if a != "--bundle"]
+    if len(args) != 1 or (bundle and reference is None):
         print(__doc__)
         return 2
-    path = Path(sys.argv[1])
+    path = Path(args[0])
     if not path.is_file():
         sys.exit(f"no such file: {path}")
 
+    root = Path(__file__).resolve().parent.parent
     fails = check(path)
-    fails += check_env_example(Path(__file__).resolve().parent.parent)
+    fails += check_env_example(root)
+    if bundle:
+        assert reference is not None
+        fails += check_bundle(path, reference, root)
     if fails:
         print(f"\n  {path}: {len(fails)} problem(s)\n")
         for f in fails:
             print(f"  FAIL  {f}")
         print()
         return 1
-    print(f"  {path}: all checks passed")
+    mode = "bundle" if bundle else "render"
+    print(f"  {path}: all checks passed ({mode})")
     return 0
 
 
