@@ -41,12 +41,34 @@
 	# real faked turn.
 	reverse_proxy web:3000
 
-	# Deliberately no Strict-Transport-Security. The rehearsal runs THIS EXACT
-	# config as `localhost`, and an HSTS header on localhost pins the whole
-	# development loop -- `npm run dev` on :3001, the e2e suite on :3100 -- to
-	# https in whichever browser saw it, with no way for the app to take it back.
-	# Worth adding on the day the production config stops being the rehearsal
-	# config; not worth breaking dev for today.
+	# Strict-Transport-Security, on a PUBLIC host only.
+	#
+	# HSTS tells a browser to refuse plain http for this hostname for a year,
+	# and the server cannot take that back: the browser enforces it from its own
+	# cache whatever we send afterwards. That is exactly what we want for
+	# games.hossein.ca, and exactly what must never reach `localhost` -- the
+	# rehearsal runs THIS EXACT config as localhost, and the same browser also
+	# loads `npm run dev` on http://localhost:3001 and the e2e suite on
+	# http://127.0.0.1:3100. One rehearsal would pin the whole development loop
+	# to https for a year, with no way back from the app side.
+	#
+	# So the condition is the host, not an environment flag: there is no
+	# PRODUCTION variable to get wrong, and the header is correct by
+	# construction for any public domain this image is ever pointed at. The
+	# exclusion list is every name a developer browses over http -- `localhost`,
+	# any `*.localhost`, and the two loopback addresses.
+	#
+	# max-age=31536000 (one year) is the usual value and what preload lists
+	# require as a floor.
+	#
+	# NOT includeSubDomains: hossein.ca has subdomains this project neither owns
+	# nor serves, and HSTS would speak for all of them.
+	# NOT preload: that submits the domain to a list compiled into browser
+	# binaries, and removal is a request that takes months to reach users. Both
+	# are right for a site that is certain of its whole domain; this one is a
+	# portfolio project on one subdomain.
+	@public_host not host localhost *.localhost 127.0.0.1 ::1
+	header @public_host Strict-Transport-Security "max-age=31536000"
 
 	# Access logs to stderr as JSON. On a host with no ALB behind it, this is the
 	# only place that answers "who asked for what", and `docker logs caddy` is
