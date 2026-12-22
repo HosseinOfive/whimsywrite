@@ -2,6 +2,33 @@
 
 A distributed multi-agent AI storytelling app, built as a portfolio project. Its purpose is to demonstrate senior-level engineering judgment, so **every change should be explainable**. When you make a decision, say why, including when something is a trade-off or deliberately over-engineered.
 
+## Branches: `main` is the reference implementation, `deploy/aws-ec2` is production
+
+Since Phase 9 step 3 the repository has two long-lived branches, and the split is
+deliberate rather than a workflow habit.
+
+- **`main` is finished.** It is the reference implementation — the thing a reader
+  is pointed at to see the architecture. It does not change for deployment
+  reasons.
+- **`deploy/aws-ec2` holds production configuration**: the single-host compose
+  override, the Caddy image, `infra/aws/`, and the GitHub Actions workflow. Every
+  commit from step 3 onward goes here.
+- **Changes flow one way: `main` → `deploy/aws-ec2`.** If `main` ever changes,
+  merge it in. Never merge or rebase the deploy branch back into `main`, and
+  never commit to `main` from a deploy step.
+
+Why split at all, rather than put the deployment on `main`? Two reasons, and the
+second is the one that matters. First, a reader of `main` sees the system, not
+the plumbing of one particular host. Second, **production triggers on branch
+identity**: the workflow runs only on `deploy/aws-ec2`, and the AWS OIDC trust
+policy will only issue credentials for `repo:HosseinOfive/sf2_prototype:ref:refs/heads/deploy/aws-ec2`
+— `StringEquals`, not `StringLike`, no wildcard, and explicitly not `main`. A
+push to `main` cannot build an image, cannot reach ECR, and cannot deploy, even
+by `workflow_dispatch`. That is a security property, and it only exists because
+the branch is the boundary.
+
+Hossein pushes `deploy/aws-ec2` himself.
+
 ## Working agreement
 
 - **Explain the architectural "why"** for each change, not syntax. Hossein reviews and learns from every diff.

@@ -13,6 +13,15 @@ Each rule below is here because getting it wrong is silent. A stray published
 port, an APP_ENV that re-opens the dev allowlist, a secret baked in as a
 literal: none of them stop the stack from coming up, and all of them are
 findable only by looking.
+
+Phase 9 step 3 moved production from Elastic Beanstalk behind an ALB, with RDS
+and ElastiCache, to a single EC2 host running the whole stack under Compose.
+Three rules INVERTED rather than relaxed: the one published port moved from
+`web` to `caddy` (two of them, 80 and 443), and db and redis went from
+"must not start" to "must start". The rules that did not change are the ones
+that were never about the hosting shape -- APP_ENV, COOKIE_SECURE, no build:,
+no literal secrets, the OpenAI key's three holders, Grafana off `edge`, and the
+caps as bare references.
 """
 import json
 import re
@@ -62,6 +71,46 @@ OPENAI_KEY_HOLDERS = frozenset({"story-tools", "knowledge-tools", "audio-tools"}
 # audio-tools can tell a paid TTS generation from a free cache hit. See rule 9.
 CAP_VARS = {"api": "DAILY_TURN_CAP", "audio-tools": "DAILY_NARRATION_CAP"}
 
+# The only service permitted a host port, and the only two ports it may use.
+# Phase 9 step 3: one EC2 host, so the edge is a container rather than an ALB.
+EDGE_SERVICE = "caddy"
+EDGE_PORTS = frozenset({"80", "443"})
+
+# Services that must START on a single host. db and redis were profiled off
+# through step 2, when production meant RDS and ElastiCache; caddy is profiled
+# off in the BASE file so development binds nothing to 80. All three have to be
+# requested by the production override. See rule 5.
+MUST_START = ("caddy", "db", "redis")
+
+# Persistent state, and which service owns it. Declaring the volume is half the
+# property: a volume nobody mounts is a volume that is not keeping anything.
+# See rule 12.
+STATE_VOLUMES = {"postgres_data": "db", "redis_data": "redis", "caddy_data": "caddy"}
+
+# Which services must receive which connection string, and from which service's
+# point of view. On a single host these point at the db and redis containers; on
+# the managed scale-up path they point at RDS and ElastiCache. The code cannot
+# tell, which is the whole reason step 1 chose one DSN over five POSTGRES_*
+# parts -- but the value must still arrive from the instance's env file rather
+# than be frozen into an artefact. See rule 10.
+DSN_VARS = {
+    "api": ("DATABASE_URL", "REDIS_URL"),
+    "character-tools": ("DATABASE_URL",),
+    "audio-tools": ("REDIS_URL",),
+}
+
+
+def port_pair(spec) -> tuple[str, str]:
+    """(published, target) from either rendering of a ports entry.
+
+    With --no-interpolate a port whose published side is a ${VAR} stays a
+    string; a fully literal one is already a mapping.
+    """
+    if isinstance(spec, dict):
+        return str(spec.get("published")), str(spec.get("target"))
+    published, _, target = str(spec).rpartition(":")
+    return published, target
+
 
 def check(path: Path) -> list[str]:
     doc = load(path)
@@ -71,50 +120,49 @@ def check(path: Path) -> list[str]:
     if not services:
         return [f"{path} declares no services at all"]
 
-    # 1. Exactly one service publishes a port, it is `web`, it targets 3000, and
-    #    the host side defaults to 80.
+    # 1. `caddy` is the only service that publishes a port, and it publishes
+    #    exactly 80 and 443, each to the same container port.
     #
-    #    "web publishes NOTHING" is as fatal as "something else publishes too",
-    #    and it is the easier mistake to make: `ports: !reset` followed by a
-    #    replacement list silently discards the list as well, which is exactly
-    #    how this file first rendered. A stack nobody can reach starts, passes
-    #    its healthchecks and looks fine.
+    #    Through step 2 this rule named `web` on 80, because an ALB terminated
+    #    TLS and forwarded plain HTTP to the instance. On a single host the
+    #    terminator is a container we own, and web keeping a host port would be
+    #    a second way in that skips TLS entirely -- reachable by anyone the
+    #    security group lets through, with no certificate and no redirect.
+    #
+    #    "caddy publishes NOTHING" is as fatal as "something else publishes
+    #    too", and it is the easier mistake to make: `ports: !reset` followed by
+    #    a replacement list silently discards the list as well, which is exactly
+    #    how web first rendered in step 1. A stack nobody can reach starts,
+    #    passes its healthchecks and looks fine.
     publishing = {n: s["ports"] for n, s in services.items() if s.get("ports")}
-    if set(publishing) != {"web"}:
-        missing = "web" not in publishing
+    if set(publishing) != {EDGE_SERVICE}:
+        detail = ""
+        if EDGE_SERVICE not in publishing:
+            detail = (f" -- {EDGE_SERVICE} publishes nothing, so the site would "
+                      f"be unreachable")
+        elif "web" in publishing:
+            detail = (" -- web must publish nothing; caddy terminates TLS and "
+                      "reaches it over `edge`")
         fails.append(
-            f"expected only `web` to publish ports, got {sorted(publishing) or 'none'}"
-            + (" -- web publishes nothing, so the site would be unreachable"
-               if missing else "")
+            f"expected only `{EDGE_SERVICE}` to publish ports, got "
+            f"{sorted(publishing) or 'none'}{detail}"
         )
-    for spec in publishing.get("web", []):
-        # With --no-interpolate a port whose published side is a ${VAR} stays a
-        # string; a fully literal one is already a mapping.
-        if isinstance(spec, dict):
-            target, published = spec.get("target"), str(spec.get("published"))
-        else:
-            published, _, target = str(spec).rpartition(":")
-        if str(target) != "3000":
-            fails.append(f"web publishes to container port {target}, expected 3000")
-
-        # The ALB forwards to 80 on the instance, so that must be the DEFAULT --
-        # not merely what today's shell happens to hold. ${WEB_HOST_PORT:-80}
-        # satisfies it; ${WEB_HOST_PORT} alone does not, because an unset
-        # variable would publish nothing.
-        default = published
-        m = re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}", published)
-        if m:
-            default = m.group(1)
-        elif published.startswith("${"):
+    if EDGE_SERVICE in publishing:
+        published_ports = set()
+        for spec in publishing[EDGE_SERVICE]:
+            published, target = port_pair(spec)
+            published_ports.add(published)
+            if published != target:
+                fails.append(
+                    f"{EDGE_SERVICE} maps host {published} to container {target}; "
+                    f"the ACME HTTP-01 challenge and the HTTPS redirect both "
+                    f"assume the public port IS the container port"
+                )
+        if published_ports != set(EDGE_PORTS):
             fails.append(
-                f"web's published port {published} has no default; the ALB "
-                f"targets 80 and an unset variable would publish nothing"
-            )
-            continue
-        if default != "80":
-            fails.append(
-                f"web's published port defaults to {default!r}, expected \"80\" "
-                f"(the ALB forwards to 80 on the instance)"
+                f"{EDGE_SERVICE} publishes {sorted(published_ports)}, expected "
+                f"{sorted(EDGE_PORTS)} (80 for the HTTP-01 challenge and the "
+                f"redirect, 443 for the site itself)"
             )
 
     # 2. No build: anywhere. The instance pulls from ECR; it never builds.
@@ -141,15 +189,29 @@ def check(path: Path) -> list[str]:
             f"api has COOKIE_SECURE={api_env.get('COOKIE_SECURE')!r}, expected \"true\""
         )
 
-    # 5. db and redis must not start under the default profile. In production
-    #    they are RDS and ElastiCache; a local Postgres here would come up empty
-    #    and the gateway would happily use it.
-    for name in ("db", "redis"):
+    # 5. caddy, db and redis MUST start under the default profile.
+    #
+    #    This rule is the inverse of what it said through step 2, and the
+    #    inversion is the step. Then: "db and redis must NOT start -- in
+    #    production they are RDS and ElastiCache, and a local Postgres would
+    #    come up empty while the gateway happily used it." Now: they ARE the
+    #    database and the cache, and caddy is the only thing that answers the
+    #    internet. A service left behind a profile does not fail -- it is simply
+    #    absent, and the stack comes up with the gateway unable to reach a
+    #    database, or with nothing listening on 443 at all.
+    for name in MUST_START:
         svc = services.get(name)
         if svc is None:
-            continue  # removed entirely is also fine
-        if not svc.get("profiles"):
-            fails.append(f"{name} has no profile, so it starts by default")
+            fails.append(
+                f"{name} is missing from the rendered file; on a single host it "
+                f"is part of the stack, not a managed service elsewhere"
+            )
+            continue
+        if svc.get("profiles"):
+            fails.append(
+                f"{name} is behind profile(s) {svc['profiles']}, so `docker "
+                f"compose up` would not start it"
+            )
 
     # 6. Every secret-looking variable is a ${VAR} reference, never a literal.
     for name, svc in sorted(services.items()):
@@ -213,6 +275,75 @@ def check(path: Path) -> list[str]:
             fails.append(
                 f"{name}.{var} is {value!r}, not a bare ${{{var}}} reference; a "
                 f"default or literal answers the fail-closed guard's question for it"
+            )
+
+    # 10. DATABASE_URL and REDIS_URL reach the services that need them, as bare
+    #     ${VAR} references.
+    #
+    #     Rule 6 already refuses a LITERAL here, because both names are in
+    #     SECRET_NAMES -- they carry a password. This rule is the other half:
+    #     that they are PRESENT at all, and bare. On a single host it is
+    #     tempting to write the dev value straight in, since `db` is right there
+    #     and the password is "only" the container's; that would put a working
+    #     credential into the artefact CI uploads, and would pin the stack to a
+    #     local Postgres on the day it moves to RDS. Bare, so the instance's env
+    #     file supplies it and the scale-up path stays a configuration change.
+    for name, varnames in sorted(DSN_VARS.items()):
+        svc = services.get(name)
+        if svc is None:
+            fails.append(f"{name} is missing, so {'/'.join(varnames)} cannot reach it")
+            continue
+        env = env_of(svc)
+        for var in varnames:
+            value = env.get(var)
+            if value is None:
+                fails.append(f"{name} does not receive {var}")
+            elif value != "${" + var + "}":
+                # Never print the value: rule 6's reasoning applies here too.
+                fails.append(
+                    f"{name}.{var} is not a bare ${{{var}}} reference "
+                    f"({len(value)} characters)"
+                )
+
+    # 11. SITE_DOMAIN reaches caddy as a bare ${VAR} reference.
+    #
+    #     Not a secret -- a hostname is public by definition -- but a bare
+    #     reference for the same reason APP_ENV is: a default would answer, on
+    #     behalf of a host that never set its own domain, a question whose wrong
+    #     answer is somebody else's hostname. Empty makes the entrypoint refuse
+    #     to start by name (infra/caddy/entrypoint.sh), which is the outcome we
+    #     want; a `${SITE_DOMAIN:-localhost}` here would instead bring the site
+    #     up on an internal-CA certificate that every browser rejects, which
+    #     looks like a TLS bug rather than a missing variable.
+    caddy_env = env_of(services.get(EDGE_SERVICE, {}))
+    if caddy_env.get("SITE_DOMAIN") != "${SITE_DOMAIN}":
+        fails.append(
+            f"{EDGE_SERVICE}.SITE_DOMAIN is {caddy_env.get('SITE_DOMAIN')!r}, not "
+            f"a bare ${{SITE_DOMAIN}} reference"
+        )
+
+    # 12. The state volumes are declared AND mounted by the service that owns
+    #     them.
+    #
+    #     Declaring one is only half the property: a volume nobody mounts keeps
+    #     nothing. Each of these loses something different and silently. Postgres
+    #     loses every game. Redis loses the day's spend counters, which resets
+    #     the caps mid-day rather than breaking anything visible. caddy_data
+    #     loses the ACME account key and the certificates, and Let's Encrypt
+    #     rate-limits duplicate certificates to five per week -- so the cost of
+    #     that one is not felt on the deploy that drops it, but on the sixth
+    #     deploy of the week, when the site simply has no certificate.
+    declared = set((doc.get("volumes") or {}).keys())
+    for volume, owner in sorted(STATE_VOLUMES.items()):
+        if volume not in declared:
+            fails.append(f"named volume {volume} is not declared")
+        svc = services.get(owner)
+        mounts = {m.get("source") for m in (svc or {}).get("volumes") or []
+                  if isinstance(m, dict)}
+        if svc is not None and volume not in mounts:
+            fails.append(
+                f"{owner} does not mount {volume}, so its state would live in "
+                f"the container's writable layer and vanish with it"
             )
 
     return fails

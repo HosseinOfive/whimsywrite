@@ -1,0 +1,55 @@
+# The TLS terminator, and the only service on the instance with a published
+# port. Phase 9 step 3 replaced the ALB with a single EC2 host, so the thing
+# that held the certificate moved out of AWS and into the compose file.
+#
+# This config is BAKED INTO THE IMAGE (infra/caddy/Dockerfile) for the same
+# reason Prometheus' and Grafana's are: the deploy bundle carries one compose
+# file and nothing else, so ./infra/caddy/Caddyfile would simply not exist on
+# the instance -- and a bind mount of a missing path yields an empty file or a
+# directory, not an error anyone can see.
+{
+	# Caddy's admin API listens on localhost:2019 by default and can rewrite the
+	# running configuration. Nothing here uses it, so it is off: a config-write
+	# endpoint inside the one container that faces the internet is surface for
+	# no benefit.
+	admin off
+}
+
+# Substituted by CADDY from its own environment at startup, not by Compose.
+# Production passes games.hossein.ca. The local rehearsal passes `localhost`,
+# for which Caddy issues a certificate from its own internal CA instead of
+# talking to Let's Encrypt -- so the entire production shape can be exercised
+# without spending an ACME quota on a dress rehearsal.
+{$SITE_DOMAIN} {
+	# HTTP -> HTTPS is deliberately NOT written here. Caddy adds that redirect
+	# itself, as a 308 on :80, for any site it serves over HTTPS. An explicit
+	# `http://{$SITE_DOMAIN}` block would REPLACE that automatic behaviour with
+	# a hand-rolled `redir`, which is more code doing the same job less well.
+	# Verified with curl in this step's rehearsal rather than assumed.
+
+	# No `encode`, and this is the one directive whose ABSENCE is load-bearing.
+	# Next already gzips, and the turn stream must be neither compressed nor
+	# buffered (CLAUDE.md step 6: `no-transform` is the only reason SSE survives
+	# `next start`'s gzip). Re-compressing at the edge would undo that one layer
+	# further out, where the response no longer carries the header that saved it.
+	#
+	# Buffering needs no tuning either: Caddy's reverse_proxy documentation lists
+	# `Content-Type: text/event-stream` among the conditions under which
+	# flush_interval is ignored and the response is flushed immediately. Every
+	# streaming response here sends that header via SSE_HEADERS, so the property
+	# holds by construction -- confirmed with a timestamped `curl -N` against a
+	# real faked turn.
+	reverse_proxy web:3000
+
+	# Deliberately no Strict-Transport-Security. The rehearsal runs THIS EXACT
+	# config as `localhost`, and an HSTS header on localhost pins the whole
+	# development loop -- `npm run dev` on :3001, the e2e suite on :3100 -- to
+	# https in whichever browser saw it, with no way for the app to take it back.
+	# Worth adding on the day the production config stops being the rehearsal
+	# config; not worth breaking dev for today.
+
+	# Access logs to stderr as JSON. On a host with no ALB behind it, this is the
+	# only place that answers "who asked for what", and `docker logs caddy` is
+	# the whole tooling.
+	log
+}

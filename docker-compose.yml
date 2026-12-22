@@ -1,7 +1,53 @@
 services:
-  # The Next server. In production this is the ONLY service with a host port:
-  # Elastic Beanstalk with Compose disables its own nginx and expects the app to
-  # provide the proxy, and the /api/* rewrite is it.
+  # TLS termination, and the only service with a public port in production.
+  #
+  # Phase 9 step 3 replaced the ALB with a single EC2 t3.small, so the thing
+  # that held the certificate moved out of AWS and into this file. Caddy gets
+  # one from Let's Encrypt on its own and renews it; `reverse_proxy web:3000`
+  # is the entire routing table, because the /api/* rewrite inside Next is
+  # still what splits browser traffic from gateway traffic.
+  #
+  # Behind a profile for exactly the reason db and redis are: production needs
+  # it, development does not, and a profile lets the production override ASK for
+  # it rather than this file having to leave it out. `docker compose up -d` in
+  # dev still binds nothing to 80 or 443.
+  #
+  #   COMPOSE_PROFILES=localdata,tls docker compose up -d
+  #
+  # On `edge` and nothing else, which is the point of having three networks: the
+  # one container reachable from the internet cannot address the gateway, the
+  # agents, the tool servers, Postgres, Redis or an anonymous-Viewer Grafana. It
+  # can reach `web`, and `web` can reach `api`. That is the whole graph.
+  caddy:
+    networks: [edge]
+    profiles: [tls]
+    build: ./infra/caddy
+    environment:
+      # Read by CADDY, from the Caddyfile's {$SITE_DOMAIN} -- not by Compose.
+      # A bare reference with no `:-` default, for the same reason as APP_ENV and
+      # the spend caps: a default here would answer the question on behalf of a
+      # host that never set its own domain, and the answer would be somebody
+      # else's hostname. Empty makes the entrypoint refuse to start, by name.
+      - SITE_DOMAIN=${SITE_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # The ACME account key and the issued certificates. A named volume because
+      # Let's Encrypt rate-limits DUPLICATE certificates to 5 per week: a
+      # redeploy that threw this away would re-issue every time, and the sixth
+      # deploy in a week would leave the site with no certificate it could get.
+      - caddy_data:/data
+    depends_on:
+      web:
+        condition: service_healthy
+
+  # The Next server. It publishes a host port in DEVELOPMENT only: in production
+  # Caddy terminates TLS and reaches it over `edge`, and docker-compose.prod.yml
+  # resets these ports to nothing. (Through Phase 9 step 1 this was the only
+  # published port, because Elastic Beanstalk with Compose disables its own nginx
+  # and expected the app to be the proxy. Step 3 dropped EB for a single host, so
+  # the proxy is a container we own.)
   #
   # 3002 by default, not 3001, so a fresh clone needs no trick: `docker compose
   # up -d` and `cd web; npm run dev -- -p 3001` can both run, and HMR keeps the
@@ -336,6 +382,9 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  # Certificates and the ACME account key. See the caddy service for why losing
+  # this is expensive rather than merely inconvenient.
+  caddy_data:
   audio_data:
   prometheus_data:
   grafana_data:
@@ -344,8 +393,9 @@ networks:
   # Three networks so that "who can reach whom" is a property of the topology
   # rather than of everyone remembering not to dial the wrong host.
   #
-  #   edge        web <-> api. The browser's only path in, and the only place a
-  #               host port is published in production.
+  #   edge        caddy <-> web <-> api. The browser's only path in, and the
+  #               only place a host port is published in production (caddy's 80
+  #               and 443, since step 3; web's own port is dev-only).
   #   backend     api, the four agents, the four MCP servers, db, redis -- and
   #               prometheus, which scrapes api/story-tools/knowledge-tools/
   #               audio-tools and therefore has to reach them.

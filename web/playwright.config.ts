@@ -39,6 +39,16 @@ export default defineConfig({
 
   use: {
     baseURL: BASE_URL,
+    // Only for an EXTERNAL https target, which in practice means the Phase 9
+    // step 3 rehearsal: Caddy serving `localhost` with a certificate from its
+    // own internal CA, which no browser trusts and no public CA would issue.
+    //
+    // Gated on the URL's scheme as well as on E2E_BASE_URL being set, so the
+    // relaxation cannot reach the two targets that must never have it: the
+    // suite's own `next start` on 3100, and the containerised web on 3002.
+    // Both are plain http, and a config that ignored certificate errors
+    // everywhere would also ignore a real one against the real domain.
+    ignoreHTTPSErrors: EXTERNAL_BASE_URL?.startsWith("https://") ?? false,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
