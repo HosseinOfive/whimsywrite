@@ -56,7 +56,13 @@ BACKUP_MARKER = os.path.join(SF2_ROOT, "backups", ".last-success")
 CURRENT = os.path.join(SF2_ROOT, "current")
 REGION = os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
 TOPIC_NAME = os.environ.get("SF2_ALERT_TOPIC", "sf2-alarms")
-COMPOSE_PROJECT = "sf2"
+# Pinned to "sf2" in production by docker-compose.prod.yml's `name:`, which is
+# what makes `up` from a new release directory REPLACE the running stack rather
+# than start a second one beside it. Overridable only so the relay can be
+# exercised against a development stack, whose project is the directory name --
+# the alternative was testing the delivery path with the one check that reads
+# Docker stubbed out, which is the half most likely to be wrong.
+COMPOSE_PROJECT = os.environ.get("SF2_COMPOSE_PROJECT", "sf2")
 ONE_SHOT = "migrate"
 
 # Thresholds. Each pairs a trigger with a HOLD: how long the condition must
@@ -737,6 +743,7 @@ def compose_email(state, new, resolved, reminders, t):
     lines.append("  sudo -i; cd %s" % CURRENT)
     lines.append("")
     lines.append("Relay state: %s --status" % os.path.abspath(sys.argv[0]))
+    lines.append("")
     return clean_subject(subject), "\n".join(lines)
 
 

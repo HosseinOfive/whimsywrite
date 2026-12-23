@@ -224,7 +224,7 @@ def check(path: Path) -> list[str]:
                         f"account"
                     )
 
-        # 8. sns:Publish names ONE topic in full. A wildcard in the topic
+        # 7. sns:Publish names ONE topic in full. A wildcard in the topic
         #    name, or Resource "*", is the ability to send a message as this
         #    infrastructure to whoever is subscribed -- which, for an alerting
         #    topic, means a convincing lie at the moment it is most believed.
@@ -242,7 +242,7 @@ def check(path: Path) -> list[str]:
                     f"and a wildcard is all of them"
                 )
 
-        # 9. cloudwatch:PutMetricData carries the namespace condition, with the
+        # 8. cloudwatch:PutMetricData carries the namespace condition, with the
         #    EXACT key and value. NEEDS_CONDITION above only asserts that SOME
         #    condition exists, which a condition on an unrelated key would
         #    satisfy while narrowing nothing -- and the symptom would be none:
@@ -259,7 +259,7 @@ def check(path: Path) -> list[str]:
                     f"any namespace, including the ones its own alarms read"
                 )
 
-        # 10. StringLike only where a pattern is unavoidable.
+        # 9. StringLike only where a pattern is unavoidable.
         for op, pairs in cond.items():
             if "Like" not in op or not isinstance(pairs, dict):
                 continue

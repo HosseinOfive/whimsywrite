@@ -21,6 +21,16 @@
 # one". This is not pedantry; `> 1` and `> 1.5` differ on exactly the case the
 # alert is about.
 #
+# ── THE DEPENDENCY LABEL IS NOT THE SERVICE NAME ────────────────────────────
+# DEPENDENCY_POLICIES in gateway/metrics.py keys on Python identifiers, so the
+# label is `narrative_director` while the Compose service is
+# `narrative-director`. An annotation that interpolates the label straight into
+# a `docker compose logs` command produces a command that fails with "no such
+# service" -- which is the one thing an alert description must not do, since its
+# whole job is to be the first command someone runs at 3am. Hence
+# `reReplaceAll "_" "-"`. Found by reading an actual delivered email, not by
+# reading the YAML.
+#
 # ── THE EXCLUSIONS ARE LOAD-BEARING ─────────────────────────────────────────
 # A spend cap refusing a turn is a DELIBERATE 503, and a refused narration is
 # ALSO counted as an audio_tools dependency error. Without the exclusions below,
@@ -88,7 +98,8 @@ groups:
             continue without, so affected turns become 502s and no story
             advances. Start with:
             docker compose -f /opt/sf2/current/docker-compose.yml
-            --env-file /opt/sf2/current/.env ps -a {{ $labels.dependency }}
+            --env-file /opt/sf2/current/.env logs --tail 100
+            {{ reReplaceAll "_" "-" $labels.dependency }}
 
       - alert: NarrationFailing
         # audio_tools errors MINUS narration cap refusals. The subtraction is
@@ -126,7 +137,8 @@ groups:
             stories still arrive with less lore or no new character detail.
             Readers see a working site. Start with:
             docker compose -f /opt/sf2/current/docker-compose.yml
-            --env-file /opt/sf2/current/.env logs --tail 100 {{ $labels.dependency }}
+            --env-file /opt/sf2/current/.env logs --tail 100
+            {{ reReplaceAll "_" "-" $labels.dependency }}
 
       # ── the spend caps ──────────────────────────────────────────────────
       - alert: SpendCapUnverifiable
