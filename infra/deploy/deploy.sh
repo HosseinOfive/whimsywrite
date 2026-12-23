@@ -36,8 +36,15 @@ SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 # Shipped with the release and installed on promotion. They are versioned with
 # the commit for the same reason deploy.sh is: a rollback should run the backup
 # and drill scripts that belong to the release it rolled back to.
-RELEASE_FILES=(backup.sh restore-drill.sh imds-proof.sh
-                sf2-backup.service sf2-backup.timer)
+#
+# SPLIT BY WHAT THEY ARE, because the two kinds want different modes and the
+# single list could only give them one. The scripts are executed; the units are
+# read by systemd, which neither needs nor wants an execute bit. The old list
+# installed all five at 0700 into ${SF2_ROOT}/bin -- harmless for the units, but
+# it put two systemd units in a directory of operator commands.
+EXEC_FILES=(backup.sh restore-drill.sh imds-proof.sh)
+UNIT_FILES=(sf2-backup.service sf2-backup.timer)
+RELEASE_FILES=("${EXEC_FILES[@]}" "${UNIT_FILES[@]}")
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-180}"
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-120}"
 DRY_RUN="no"
@@ -145,6 +152,25 @@ run install -d -m 0700 "${RELEASE_DIR}"
 for f in "${COMPOSE_FILE}" "${VALIDATOR}" "${RELEASE_FILES[@]}"; do
     run aws s3 cp "s3://${BUCKET}/deploy/${SHA}/${f}" "${RELEASE_DIR}/${f}" \
         --region "${REGION}" --only-show-errors
+done
+
+# S3 CARRIES NO FILE MODE. `aws s3 cp` writes with the process umask, so every
+# fetched file lands 0644 however it was committed -- which is why the operator
+# scripts in a release directory on the live host could not be run as
+# `./imds-proof.sh` and had to be invoked as `bash imds-proof.sh`. The installed
+# copies under ${SF2_ROOT}/bin were never the problem: they were 0700, which is
+# executable by root. These are the ones nobody set.
+#
+# Done here rather than only at install, because the release directory is
+# where a human lands when a deploy has just failed -- `current` has not moved,
+# ${SF2_ROOT}/bin still holds the PREVIOUS release's scripts, and the scripts
+# belonging to the release being diagnosed are only in this directory.
+#
+# validate-params.sh is deliberately NOT in this list. It is sourced, never
+# executed, so an execute bit on it would be decoration that implies a way of
+# running it that nothing uses.
+for f in "${EXEC_FILES[@]}"; do
+    run chmod 0755 "${RELEASE_DIR}/${f}"
 done
 
 if [[ "${DRY_RUN}" == "no" ]]; then
@@ -368,21 +394,32 @@ if [[ "${OK}" == "yes" ]]; then
     # replacing the host; installed on every successful release, a mistake is
     # fixed by deploying. On failure this is skipped, so a rolled-back release
     # does not leave its scripts behind pointing at a stack it is not running.
+    #
+    # 0755, and the containment is the DIRECTORY rather than the file bits:
+    # ${SF2_ROOT}/bin is 0700 and owned by root, so group and other cannot reach
+    # anything inside it whatever the files say. Given that, 0755 is the mode
+    # worth writing -- it is what the SSM step already chmods deploy-<sha>.sh to,
+    # and one convention for "an operator script on this host" is worth more than
+    # a redundant bit in a second one.
     run install -d -m 0700 "${SF2_ROOT}/bin"
-    for f in "${RELEASE_FILES[@]}"; do
-        run install -m 0700 "${RELEASE_DIR}/${f}" "${SF2_ROOT}/bin/${f}"
+    for f in "${EXEC_FILES[@]}"; do
+        run install -m 0755 "${RELEASE_DIR}/${f}" "${SF2_ROOT}/bin/${f}"
     done
 
-    # The units are written from here rather than fetched, because they are
-    # three lines of configuration naming an absolute path -- and a unit file
-    # that disagreed with where deploy.sh installs backup.sh would be a timer
-    # that silently never runs.
+    # The units are installed from the release rather than generated here, so
+    # the ExecStart path and the directory deploy.sh installs backup.sh into are
+    # reviewed together in one diff -- a unit that disagreed with the install
+    # path would be a timer that silently never runs, and systemd would report
+    # it as a unit that simply failed.
     if [[ "${DRY_RUN}" == "yes" ]]; then
         say "    would install sf2-backup.service/.timer and enable the timer"
     else
         install -d -m 0755 "${SYSTEMD_DIR}"
-        install -m 0644 "${RELEASE_DIR}/sf2-backup.service" "${SYSTEMD_DIR}/"
-        install -m 0644 "${RELEASE_DIR}/sf2-backup.timer" "${SYSTEMD_DIR}/"
+        # 0644: systemd reads these, it does not execute them. An execute bit
+        # here would say something untrue about what the file is.
+        for f in "${UNIT_FILES[@]}"; do
+            install -m 0644 "${RELEASE_DIR}/${f}" "${SYSTEMD_DIR}/${f}"
+        done
         systemctl daemon-reload
         # `enable --now` is idempotent: already-enabled is not an error, and the
         # timer is re-armed from the unit file in case the schedule changed.
