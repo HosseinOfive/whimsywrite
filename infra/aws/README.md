@@ -494,3 +494,59 @@ permissions. It is added to `/etc/fstab` because the recover action reboots the
 host, and swap that lasts until the first reboot is absent exactly when the host
 has just been disrupted. `vm.swappiness=10`, because the default 60 pages out
 agents that are merely between turns.
+
+
+## Deploying
+
+```
+push to deploy/aws-ec2
+  -> verify, e2e            (no AWS credentials at all)
+  -> images                 (push role: branch-scoped sub)
+  -> bundle                 (no credentials; envsubst of two variables)
+  -> deploy                 (deploy role: environment-scoped sub)
+       |
+       +- MANUAL APPROVAL, because `environment: production` names a reviewer
+       +- upload bundle + deploy.sh + validate-params.sh to deploy/<sha>/
+       +- ssm send-command, targeted by tag:Project=sf2
+       +- the INSTANCE pulls, writes .env, and deploys itself
+```
+
+CI never connects to the host. It writes to S3 and asks SSM to run a command;
+the instance fetches what it needs with its own role. That is why the security
+group has no port 22 and no CI address range, and why a compromised workflow
+reaches the host only through one document on one tagged instance.
+
+**`deploy.sh` is uploaded per release, not installed on the host.** The script
+that deploys a commit should be the script *from* that commit — otherwise a
+rollback runs today's deploy logic against yesterday's bundle, on the one day
+you are already having a bad day.
+
+**The nine steps**, in order, with the two that decide correctness marked:
+
+| | step | notes |
+|---|---|---|
+| 1 | preflight | root, 40-hex SHA, Compose present |
+| 2 | fetch the release | **refuses a bundle whose images carry another SHA** |
+| 3 | write `.env` | from Parameter Store, `umask 077`, mode 600 root:root, every value validated |
+| 4 | ECR login | password through a pipe, never argv |
+| 5 | pull | before `up`, so a registry fault fails while the old release still serves |
+| 6 | `up -d` | from the new directory; **`name: sf2` is why this replaces rather than duplicates** |
+| 7 | wait for containers | healthy, or exited 0 (`migrate` is a one-shot) |
+| 8 | smoke test | through Caddy over TLS: `/`, `/api/health`, `/api/db-test`, HSTS |
+| 9 | promote or roll back | `ln -sfn` is atomic; rollback needs no network |
+
+**Rollback reads nothing from the network.** The previous release directory
+still holds its own compose file and its own `.env`, and the images are still in
+the local Docker cache — which matters, because the failure being recovered from
+may be S3, Parameter Store or ECR.
+
+**On the first deploy there is nothing to roll back to.** `deploy.sh` says so,
+leaves the stack up for diagnosis rather than destroying the only evidence, and
+deliberately does **not** create `current` — so the next attempt still sees a
+first deploy and this one cannot be mistaken for the running state.
+
+Run it by hand through Session Manager exactly as CI does:
+
+```fish
+sudo /opt/sf2/bin/deploy-<sha>.sh <sha>            # or --dry-run first
+```

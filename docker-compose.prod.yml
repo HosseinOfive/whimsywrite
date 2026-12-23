@@ -32,6 +32,28 @@
 # `!reset`, `!override` and `required:` were all verified on Compose 5.8.1 with
 # `docker compose config` before this file relied on them.
 
+# THE PROJECT NAME IS PINNED, AND ONLY HERE.
+#
+# Compose derives the project name from the directory it runs in. deploy.sh runs
+# from /opt/sf2/releases/<sha>/, which means that without this line EVERY RELEASE
+# WOULD BE ITS OWN PROJECT: project `abc123` with volume `abc123_postgres_data`,
+# then project `def456` with an empty `def456_postgres_data` beside it. The
+# database would appear to have been wiped by a deploy, the old data would still
+# be on the disk under the previous release's name, and `docker compose down`
+# from the new directory would not even see the old containers to stop them.
+# Pinning it makes a release a replacement of the running stack rather than a
+# second stack.
+#
+# IT IS DELIBERATELY NOT IN docker-compose.yml. The base file is shared with
+# development, where the project name is already `sf2_prototype` (from the folder)
+# and six volumes carry that prefix -- sf2_prototype_postgres_data and the rest.
+# Adding `name:` there would rename the project on the next `up`, and Hossein's
+# dev database, lore index and Grafana history would all appear empty while
+# sitting untouched under the old names. Production needs a stable name because
+# its directory changes every deploy; development needs its existing name for
+# exactly the same reason, and the two are satisfied in different files.
+name: sf2
+
 services:
   # The public edge. Behind the `tls` profile in the base file so development
   # never binds 80 or 443; here the profile is reset, which is how an override

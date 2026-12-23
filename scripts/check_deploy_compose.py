@@ -95,6 +95,7 @@ MUST_START = ("caddy", "db", "redis", "migrate")
 # a compose file that forgot it. See rule 13.
 SCHEMA_DEPENDENTS = ("api", "character-tools")
 MIGRATE_CONDITION = "service_completed_successfully"
+PROJECT_NAME = "sf2"
 
 # Persistent state, and which service owns it. Declaring the volume is half the
 # property: a volume nobody mounts is a volume that is not keeping anything.
@@ -419,6 +420,32 @@ def check(path: Path) -> list[str]:
                 f"missing migrate service would be silently skipped"
             )
 
+
+    # 14. The project name is pinned to `sf2`.
+    #
+    #     Compose takes the project name from the directory it runs in, and
+    #     deploy.sh runs from /opt/sf2/releases/<sha>/. Without a pinned name
+    #     every release is its own project: `abc123` with volume
+    #     `abc123_postgres_data`, then `def456` with an EMPTY
+    #     `def456_postgres_data` beside it. The database looks wiped by the
+    #     deploy, the real data is still on the disk under the previous
+    #     release's name, and `docker compose down` from the new directory
+    #     cannot even see the old containers to stop them -- so the two stacks
+    #     race for port 443 and the old one keeps serving.
+    #
+    #     This is asserted on the RENDERED file rather than trusted to the
+    #     override, because it is the merged document the instance runs and a
+    #     `name:` in the wrong file is invisible here: the base file must NOT
+    #     carry it (development's project is already sf2_prototype, with six
+    #     volumes under that prefix), so "it is in a compose file somewhere" is
+    #     not the property worth checking.
+    if doc.get("name") != PROJECT_NAME:
+        fails.append(
+            f"the project name is {doc.get('name')!r}, expected "
+            f"{PROJECT_NAME!r}; without it Compose names the project after "
+            f"/opt/sf2/releases/<sha>, so every deploy would start a second "
+            f"stack with its own empty volumes instead of replacing the first"
+        )
     return fails
 
 

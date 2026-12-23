@@ -126,6 +126,26 @@ def vars_in_bundle(path: Path) -> set[str]:
     return set(re.findall(r"\$\{([A-Z_][A-Z0-9_]*)", path.read_text()))
 
 
+
+DEPLOY_SH = ROOT / "infra" / "deploy" / "deploy.sh"
+
+
+def params_from_deploy_sh() -> set[str]:
+    """The names deploy.sh refuses to run without, read from its own array.
+
+    deploy.sh keeps its own copy because the INSTANCE has no copy of params.sh:
+    it is a library in this repository, not part of the release bundle, and a
+    host must be able to refuse a half-populated Parameter Store without it.
+    Two lists mean two places to forget a name, which is exactly the drift this
+    file exists to catch -- so the copy is allowed and the agreement is checked.
+    """
+    text = DEPLOY_SH.read_text()
+    m = re.search(r"^REQUIRED_PARAMS=\((.*?)^\)", text, re.M | re.S)
+    if not m:
+        return set()
+    return set(re.findall(r"\b[A-Z][A-Z0-9_]+\b", m.group(1)))
+
+
 def check(bundle: Path) -> list[str]:
     fails: list[str] = []
 
@@ -213,6 +233,38 @@ def check(bundle: Path) -> list[str]:
                 f"{name} is derived from {source.group(1)}, which is not stored"
             )
 
+
+    # 8. deploy.sh's REQUIRED_PARAMS and params.sh agree.
+    #
+    #    They are two lists of the same thing, in two files, because the
+    #    instance never sees params.sh. A name in params.sh but not in deploy.sh
+    #    is stored and never checked for -- the deploy proceeds with a variable
+    #    missing from .env and a container refuses to start minutes later. A name
+    #    in deploy.sh but not in params.sh is worse: nothing ever puts it in
+    #    Parameter Store, so EVERY deploy refuses, including the rollback, and
+    #    the message blames the store rather than the list.
+    if not DEPLOY_SH.is_file():
+        fails.append(f"{DEPLOY_SH} is missing; deploy.sh is what reads these")
+    else:
+        wanted = params_from_deploy_sh()
+        if not wanted:
+            fails.append(
+                "deploy.sh has no REQUIRED_PARAMS array this script can read; "
+                "it must stay a literal `REQUIRED_PARAMS=( ... )` block"
+            )
+        else:
+            expected = stored - LITERAL_IN_PROD
+            for name in sorted(expected - wanted):
+                fails.append(
+                    f"{name} is stored in Parameter Store but deploy.sh does not "
+                    f"require it, so a deploy would write a .env without it and "
+                    f"the failure would surface as a container refusing to start"
+                )
+            for name in sorted(wanted - expected):
+                fails.append(
+                    f"deploy.sh requires {name} but params.sh does not store it, "
+                    f"so every deploy -- including a rollback -- would refuse"
+                )
     return fails
 
 

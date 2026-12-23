@@ -383,3 +383,166 @@ jobs:
           name: deploy-compose-${{ github.sha }}
           path: deploy/docker-compose.yml
           if-no-files-found: error
+
+  # ── the deploy ─────────────────────────────────────────────────────────────
+  # `environment: production` does TWO things, and the second is the one that
+  # matters architecturally.
+  #
+  #  1. It gates the job on a manual approval, because the environment names
+  #     Hossein as a required reviewer. Nothing reaches the host until a human
+  #     looks at the run.
+  #  2. IT CHANGES THE OIDC SUBJECT. A job with an `environment:` presents
+  #     `...:environment:production` instead of `...:ref:refs/heads/deploy/aws-ec2`,
+  #     so this job cannot assume the image-push role at all, and the push jobs
+  #     cannot assume this one. That is why there are two roles rather than one
+  #     with two policies: the approval is not a setting the workflow could
+  #     bypass by editing itself, it is baked into the identity AWS will issue
+  #     credentials for. Removing `environment:` here does not skip the
+  #     approval -- it makes the credential exchange fail.
+  deploy:
+    needs: bundle
+    if: github.ref == 'refs/heads/deploy/aws-ec2'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate the SHA before it reaches an S3 key or a shell
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "github.sha is not 40 hex: '${SHA}'" >&2; exit 1; }
+
+      - name: Assume the DEPLOY role
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Work out the bucket
+        id: bucket
+        env:
+          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          account="$(cut -d: -f5 <<<"${ROLE_ARN}")"
+          [[ "${account}" =~ ^[0-9]{12}$ ]] || {
+            echo "AWS_DEPLOY_ROLE_ARN is not a role ARN; account '${account}'" >&2
+            exit 1; }
+          echo "name=sf2-${account}-${AWS_REGION}" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the bundle this run built
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: deploy-compose-${{ github.sha }}
+          path: bundle
+
+      # Three files, all under deploy/<sha>/, so a release is self-contained and
+      # a rollback reads the same bytes it read the first time.
+      #
+      # deploy.sh IS UPLOADED PER RELEASE rather than living on the instance,
+      # because the script that deploys a commit should be the script FROM that
+      # commit. If it lived on the host, a rollback to an older SHA would run
+      # today's deploy logic against yesterday's bundle -- and the one time that
+      # matters is the one time you are already having a bad day.
+      - name: Upload the release
+        env:
+          BUCKET: ${{ steps.bucket.outputs.name }}
+          SHA: ${{ github.sha }}
+        run: |
+          for f in bundle/docker-compose.yml infra/deploy/deploy.sh infra/aws/validate-params.sh; do
+            aws s3 cp "${f}" "s3://${BUCKET}/deploy/${SHA}/$(basename "${f}")" \
+              --region "${AWS_REGION}" --only-show-errors
+          done
+          echo "uploaded to s3://${BUCKET}/deploy/${SHA}/"
+
+      # TARGETED BY TAG, not by instance id. The trust policy scopes
+      # ssm:SendCommand to instances tagged Project=sf2, so the tag is the
+      # authorisation boundary as well as the address -- and a replaced instance
+      # (the recover action, or a relaunch) is reached without changing a
+      # repository variable. This job holds no ec2:Describe* permission at all,
+      # which is why the instance id is discovered afterwards from the command's
+      # own invocations rather than by looking the host up.
+      - name: Run deploy.sh on the host
+        id: send
+        env:
+          BUCKET: ${{ steps.bucket.outputs.name }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - "$BUCKET" "$SHA" "$AWS_REGION" > cmd.json <<'PY'
+          import json, sys
+          bucket, sha, region = sys.argv[1:4]
+          script = f"/opt/sf2/bin/deploy-{sha}.sh"
+          print(json.dumps({
+              "commands": [
+                  "set -euo pipefail",
+                  "install -d -m 0700 /opt/sf2/bin",
+                  f"aws s3 cp s3://{bucket}/deploy/{sha}/deploy.sh {script}"
+                  f" --region {region} --only-show-errors",
+                  f"chmod 0755 {script}",
+                  f"{script} {sha}",
+              ],
+              "executionTimeout": ["1800"],
+          }))
+          PY
+          CMD_ID="$(aws ssm send-command \
+            --document-name AWS-RunShellScript \
+            --targets "Key=tag:Project,Values=sf2" \
+            --comment "sf2 deploy ${SHA:0:12}" \
+            --parameters "file://cmd.json" \
+            --region "${AWS_REGION}" \
+            --query Command.CommandId --output text)"
+          echo "command-id=${CMD_ID}" >> "$GITHUB_OUTPUT"
+          echo "SSM command ${CMD_ID}"
+
+      # SSM's stored output is CAPPED AT 2500 CHARACTERS per stream. deploy.sh
+      # is written to stay inside that; when it does not, the full output is on
+      # the host at /var/log/amazon/ssm/ and the step says so rather than
+      # pretending the tail is everything.
+      - name: Wait for it, and print what it did
+        env:
+          CMD_ID: ${{ steps.send.outputs.command-id }}
+        run: |
+          # The invocation list is how this job learns the instance id without
+          # ec2:DescribeInstances. It is briefly empty right after send-command.
+          for _ in $(seq 1 30); do
+            INSTANCE="$(aws ssm list-command-invocations --command-id "${CMD_ID}" \
+              --region "${AWS_REGION}" \
+              --query 'CommandInvocations[0].InstanceId' --output text 2>/dev/null || true)"
+            [[ -n "${INSTANCE}" && "${INSTANCE}" != "None" ]] && break
+            sleep 2
+          done
+          if [[ -z "${INSTANCE}" || "${INSTANCE}" == "None" ]]; then
+            echo "::error::No instance picked the command up. Is exactly one" \
+                 "instance tagged Project=sf2, running, and registered with SSM?"
+            exit 1
+          fi
+          echo "instance: ${INSTANCE}"
+
+          STATUS="Pending"
+          for _ in $(seq 1 180); do
+            STATUS="$(aws ssm get-command-invocation --command-id "${CMD_ID}" \
+              --instance-id "${INSTANCE}" --region "${AWS_REGION}" \
+              --query Status --output text)"
+            case "${STATUS}" in
+              Success|Failed|Cancelled|TimedOut|Undeliverable|Terminated) break ;;
+            esac
+            sleep 10
+          done
+
+          aws ssm get-command-invocation --command-id "${CMD_ID}" \
+            --instance-id "${INSTANCE}" --region "${AWS_REGION}" \
+            --query StandardOutputContent --output text
+          ERR="$(aws ssm get-command-invocation --command-id "${CMD_ID}" \
+            --instance-id "${INSTANCE}" --region "${AWS_REGION}" \
+            --query StandardErrorContent --output text)"
+          [[ -z "${ERR}" || "${ERR}" == "None" ]] || { echo "--- stderr ---"; echo "${ERR}"; }
+
+          if [[ "${STATUS}" != "Success" ]]; then
+            echo "::error::deploy.sh finished with status ${STATUS}. If it rolled" \
+                 "back, the previous release is serving and this SHA is on disk" \
+                 "but not live."
+            exit 1
+          fi
+          echo "deployed ${GITHUB_SHA}"
