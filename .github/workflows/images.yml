@@ -81,6 +81,12 @@ jobs:
       - name: The S3 lifecycle configuration retains what the deployment needs
         run: ./infra/aws/check_s3_lifecycle.sh
 
+      # Stubs curl and docker, so it needs no instance, no AWS and no stack.
+      # It asserts the one property the proof script lost once already: that a
+      # missing probe tool is a failure rather than a pass.
+      - name: The IMDS proof cannot pass because something is absent
+        run: ./infra/deploy/check_imds_proof.sh
+
       # The parameter list, .env.example and the rendered bundle must agree.
       # Runs after the render step above, which produces deploy/docker-compose.yml.
       - name: The production parameter list matches what the bundle interpolates
