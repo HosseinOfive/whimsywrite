@@ -550,3 +550,57 @@ Run it by hand through Session Manager exactly as CI does:
 ```fish
 sudo /opt/sf2/bin/deploy-<sha>.sh <sha>            # or --dry-run first
 ```
+
+
+## Backups, and proving they restore
+
+`backup.sh` runs nightly at **03:17 UTC** (`sf2-backup.timer`, `Persistent=true`,
+five-minute jitter) and uploads a gzipped `pg_dump` to `backups/`. The bucket's
+lifecycle rule expires those after 30 days, so retention lives in one place.
+
+**`pg_dump`, not an EBS snapshot.** A snapshot of a running Postgres volume is
+crash-consistent, not transaction-consistent: it restores like a server that
+lost power — usually fine, sometimes not. A logical dump is consistent by
+construction, restores into any Postgres of the same major version, can be
+inspected, and survives the instance being replaced.
+
+**Installed by `deploy.sh`, not by user data.** User data runs once, ever, so a
+mistake in a timer installed there could only be fixed by replacing the host. On
+every *successful* release the scripts and units are reinstalled; a failed deploy
+skips it, so a rolled-back release leaves nothing behind.
+
+**The backup is judged on the artefact, not on an exit code.** `pg_dump`'s status
+is lost to the `| gzip` pipe, so the script checks the gzip decompresses, that it
+is over 1000 bytes, and that it contains `CREATE TABLE` or `COPY`. That is what
+catches the failure that actually matters: a dump taken while the `db` container
+was down produces a perfectly valid, perfectly empty gzip.
+
+```fish
+sudo /opt/sf2/bin/backup.sh                 # or --dry-run
+sudo /opt/sf2/bin/restore-drill.sh          # newest backup in S3
+sudo /opt/sf2/bin/restore-drill.sh /path/to/a.sql.gz
+```
+
+**The drill restores into a throwaway container and cannot touch production.** No
+shared network, no published port, a random password that lives only in that
+process — and **no volume at all**, so `docker rm` takes the data with it. It
+asserts `users`, `games` and `turns` exist, prints row counts, and requires at
+least one seeded genre, because a dump that restores but has no genres is not a
+database the application could serve from.
+
+## Proving the container boundary
+
+```fish
+sudo /opt/sf2/bin/imds-proof.sh
+```
+
+Three checks: the host can get an IMDSv2 token and read the instance role;
+a token-less IMDSv1 `GET` returns **401**; and a container on the stack's own
+network gets **neither** a token nor any credentials. The second comes from
+`HttpTokens=required`, the third from `HttpPutResponseHopLimit=1` — a container's
+packets cross the Docker bridge, which costs the one hop the token response has.
+
+It matters because the instance role can read every SecureString under
+`/sf2/prod`. Without the hop limit, any RCE in the gateway, an agent, or a
+dependency of either would turn the blast radius of a web bug into the blast
+radius of the AWS account.

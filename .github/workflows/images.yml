@@ -451,7 +451,14 @@ jobs:
           BUCKET: ${{ steps.bucket.outputs.name }}
           SHA: ${{ github.sha }}
         run: |
-          for f in bundle/docker-compose.yml infra/deploy/deploy.sh infra/aws/validate-params.sh; do
+          for f in bundle/docker-compose.yml \
+                   infra/deploy/deploy.sh \
+                   infra/deploy/backup.sh \
+                   infra/deploy/restore-drill.sh \
+                   infra/deploy/imds-proof.sh \
+                   infra/deploy/sf2-backup.service \
+                   infra/deploy/sf2-backup.timer \
+                   infra/aws/validate-params.sh; do
             aws s3 cp "${f}" "s3://${BUCKET}/deploy/${SHA}/$(basename "${f}")" \
               --region "${AWS_REGION}" --only-show-errors
           done
