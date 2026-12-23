@@ -26,6 +26,10 @@ Everything runs in **us-east-1**.
 ./infra/aws/put-secrets.sh --dry-run        # prompts, writes nothing
 ./infra/aws/put-secrets.sh
 ./infra/aws/put-secrets.sh --list           # names, types, versions. No values.
+
+# the host, last: it needs the instance profile to exist
+./infra/aws/ec2.sh --dry-run
+./infra/aws/ec2.sh --email you@example.com  # --email is required for a real run
 ```
 
 `--account-id <12 digits>` makes a dry run render real ARNs and the real bucket
@@ -287,3 +291,148 @@ The policy documents are committed with `__AWS_ACCOUNT_ID__`,
 `__GITHUB_OWNER__` and `__GITHUB_REPO__` placeholders. `github-oidc.sh` renders
 them into a `mktemp -d` that is removed on exit, so the account id never enters
 the repository.
+
+
+## The host
+
+One `t3.small` in `us-east-1`, `Project=sf2` / `Name=sf2-prod`, created by
+`ec2.sh`. Everything below is a decision rather than a default.
+
+| | | why |
+|---|---|---|
+| AMI | `resolve:ssm:/aws/service/ami-amazon-latest/al2023-…` | EC2 resolves the public parameter **at launch**, so there is no second AWS call, nothing to refresh, and no stale pin |
+| root volume | 30 GB gp3, **encrypted** | |
+| metadata | IMDSv2 **required**, **hop limit 1** | see below |
+| credits | **standard**, not unlimited | see below |
+| ingress | 80 and 443 only, v4 and v6 | **no port 22** |
+| egress | default allow-all | ECR, S3, SSM, Let's Encrypt and OpenAI are TLS endpoints with unstable addresses; a prefix-list allowlist on one host would only break on the day one of them changed |
+
+### Hop limit 1 is what keeps the instance role out of the containers
+
+The metadata service answers over a link-local address with a TTL, and every
+container sits **one network hop behind the host**. With a hop limit of 1 the
+response TTL expires before it can be routed back into a container, so a process
+that achieves code execution in the gateway **cannot read** the credentials that
+let this host pull images, read `/sf2/prod/*` and write backups. `HttpTokens=required`
+adds the PUT-then-GET exchange, so a server-side request forgery bug — which can
+usually only make a GET — cannot reach it either. Commit 4 proves both
+directions empirically rather than asserting them.
+
+The inline policy is scoped as if this were not true. Defence in depth means
+both.
+
+### Credits `standard`, not `unlimited`
+
+On `unlimited` a runaway process does not slow down — it silently **buys CPU**,
+and the first signal is the bill. On `standard` the instance throttles to its
+20% baseline instead: visible, bounded, and the same trade the spend caps make,
+for the same reason. An unbounded charge is not recoverable the way a slow
+afternoon is.
+
+The `CPUCreditBalance` alarm is what makes that choice safe rather than a
+surprise. A t3.small earns 24 credits an hour and banks up to 576; below ~50 it
+is roughly two hours from throttling. The alarm needs **6 periods of 5 minutes**
+because the balance dips during a deploy — fourteen images pulled and started —
+and a single-period alarm would fire on every release.
+
+### No port 22, and nothing to lose
+
+SSH would mean a key pair: a private key on a laptop that nobody rotates, an
+`authorized_keys` file to manage, and port 22 answering every scanner on the
+internet from the moment the Elastic IP is associated. Administration goes
+through **SSM Session Manager**, which needs no inbound port — the agent dials
+*out*, access is an IAM decision rather than a file on the host, and every
+session is logged in CloudTrail against a named principal.
+
+```fish
+aws ssm describe-instance-information --region us-east-1 \
+    --filters Key=InstanceIds,Values=<id> \
+    --query 'InstanceInformationList[].[PingStatus,PlatformName,AgentVersion]' --output table
+aws ssm start-session --target <id> --region us-east-1
+```
+
+`PingStatus Online` appears only once the agent has registered, a couple of
+minutes after the instance is `running`. An **empty list means wait, not
+broken**.
+
+### The Elastic IP is what makes automatic recovery automatic
+
+`StatusCheckFailed_System` is AWS's check of the **hardware** under the
+instance, and its `recover` action migrates the instance to healthy hardware,
+keeping the instance id and the Elastic IP — so DNS never changes and nothing is
+re-pointed. Without the address, recovery would move the host behind a new IP
+while Namecheap still pointed at the old one.
+
+Deliberately **not** `StatusCheckFailed_Instance`: that fails for reasons inside
+the guest — a full disk, a kernel problem — and `recover` fixes none of them. It
+would reboot in a loop while the condition recurred.
+
+The alarms notify through an SNS topic. **Until the confirmation email is
+clicked the subscription is `PendingConfirmation` and delivers nothing**, which
+is why `ec2.sh` refuses a real run without `--email`: an alarm with no
+subscriber is a dashboard nobody opens.
+
+### DNS, at Namecheap
+
+Advanced DNS on **`hpnejatian.com`** → Add New Record:
+
+```
+Type   A Record
+Host   whimsywrite
+Value  <the Elastic IP>
+TTL    1 min
+```
+
+**`Host` is `whimsywrite`, not the full name** — Namecheap appends the zone, so
+the full name there produces `whimsywrite.hpnejatian.com.hpnejatian.com`.
+
+Low TTL first. Let's Encrypt resolves this name to prove control, and a wrong
+record cached for an hour is an hour of failed validations against a rate limit.
+
+```fish
+dig +short whimsywrite.hpnejatian.com
+```
+
+**Caddy cannot get a certificate until this resolves.** The HTTP-01 challenge
+needs Let's Encrypt to reach the host on port 80 *by name*, so deploying first
+gives a stack that comes up and serves TLS errors.
+
+### User data: what it does, and what it deliberately does not
+
+`user-data.sh` installs Docker and the Compose plugin, makes a 2 GB swap file,
+creates `/opt/sf2/{releases,backups,bin}` mode 700, enables Docker, then
+**verifies all of it** and writes `/opt/sf2/.user-data-status`. A script that
+half-worked is worse than one that failed, because the first deploy then fails
+further in with an unrelated-looking error.
+
+It contains **no secrets and cannot**: user data is readable by anything that
+reaches the metadata service and is preserved in the instance's attributes for
+its whole life. `ec2.sh` greps it for credential patterns and refuses before any
+AWS call — a secret there cannot be un-leaked by editing the file, only by
+replacing the instance.
+
+**It does not install the backup timer**, though the brief lists it here. User
+data runs exactly once, ever: a mistake in it is fixable only by replacing the
+host, and an edit does not reach a host that already booted. `deploy.sh` runs on
+every release, so commit 4 installs the backup script and its systemd units from
+there, idempotently — a broken timer is then fixed by redeploying.
+
+**The Compose plugin is installed from the package and then verified, with no
+silent fallback.** Published guidance disagrees about whether
+`docker-compose-plugin` is in AL2023's own repositories, and that cannot be
+settled from a laptop. If it is absent the boot **refuses** rather than curling a
+binary from a GitHub release: the release's own `.sha256` sits beside the binary,
+so it verifies transport integrity and not provenance, and this project pins
+every base image by digest precisely so that what runs is what was reviewed.
+Docker's CE repo *is* signed and is the legitimate second source — but adding it
+to AL2023 can shadow Amazon's `docker` package, and choosing between two Docker
+distributions is a decision for a human, not a side effect of a boot script. The
+refusal is safe because SSM works without Compose and a deploy could not have
+run anyway.
+
+Swap notes: `chmod 600` happens **before** `mkswap`, because swap holds whatever
+was in memory including decrypted secrets, and `mkswap` only *warns* about loose
+permissions. It is added to `/etc/fstab` because the recover action reboots the
+host, and swap that lasts until the first reboot is absent exactly when the host
+has just been disrupted. `vm.swappiness=10`, because the default 60 pages out
+agents that are merely between turns.
