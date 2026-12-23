@@ -97,6 +97,13 @@ SCHEMA_DEPENDENTS = ("api", "character-tools")
 MIGRATE_CONDITION = "service_completed_successfully"
 PROJECT_NAME = "sf2"
 
+# The restart policy every long-running service must carry, and the one the
+# one-shot must not. See rule 15. `no` and the empty string are both how Compose
+# renders "nothing was asked for", and they mean the same thing here.
+RESTART_POLICY = "unless-stopped"
+ONE_SHOT = "migrate"
+NO_RESTART = frozenset({"no", ""})
+
 # Persistent state, and which service owns it. Declaring the volume is half the
 # property: a volume nobody mounts is a volume that is not keeping anything.
 # See rule 12.
@@ -446,6 +453,40 @@ def check(path: Path) -> list[str]:
             f"/opt/sf2/releases/<sha>, so every deploy would start a second "
             f"stack with its own empty volumes instead of replacing the first"
         )
+
+    # 15. Every long-running service restarts; the one-shot does not.
+    #
+    #     Through Phase 9 NOTHING in either compose file carried a restart
+    #     policy, so Docker's default of `no` applied everywhere. A container
+    #     that exited stayed exited, and nothing brought the site back after a
+    #     reboot -- including the one reboot this host is designed to have, the
+    #     StatusCheckFailed_System alarm's `recover` action, which is the exact
+    #     moment the stack is most expected to come back on its own.
+    #
+    #     Asserted here rather than trusted to the override for the usual
+    #     reason: this is the merged document the instance runs, and the base
+    #     file deliberately carries no policy (in development a crashed
+    #     container should stay crashed, where a developer can see it).
+    #
+    #     `migrate` is the exception and is asserted in the other direction. A
+    #     restart policy on a container that is SUPPOSED to exit turns a
+    #     successful migration into a crash loop, and because `migrate` exits 0
+    #     the loop would look like success being repeated rather than a fault.
+    for name, svc in sorted(services.items()):
+        policy = str(svc.get("restart") or "")
+        if name == ONE_SHOT:
+            if policy not in NO_RESTART:
+                fails.append(
+                    f"{name} has restart: {policy!r}. It is a one-shot that "
+                    f"exits 0 when it succeeds, so a restart policy turns a "
+                    f"successful migration into a loop that keeps re-running it"
+                )
+        elif policy != RESTART_POLICY:
+            fails.append(
+                f"{name} has restart: {policy!r}, expected {RESTART_POLICY!r}; "
+                f"without it a reboot -- including the recover action's -- "
+                f"leaves the container stopped and nothing brings it back"
+            )
     return fails
 
 

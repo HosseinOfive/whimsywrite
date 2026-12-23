@@ -169,17 +169,32 @@ case "${args}" in
     [[ "${STUB_MODE}" == "upfail" ]] && { echo "no such image" >&2; exit 1; }
     : ;;
 *" ps -aq")
+    # `nocontainers` is `up` having created nothing. The old health wait read
+    # an empty list as "everything is fine".
+    [[ "${STUB_MODE}" == "nocontainers" ]] && exit 0
     printf 'c-api\nc-web\nc-migrate\n' ;;
 "inspect "*)
+    # Five fields now: name, status, health, exit code, RestartCount.
     case "$2" in
-    c-migrate) echo "/sf2-migrate exited none 0" ;;
+    c-migrate) echo "/sf2-migrate exited none 0 0" ;;
     c-web)
         if [[ "${STUB_MODE}" == "unhealthy" ]]; then
-            echo "/sf2-web running starting 0"
+            echo "/sf2-web running starting 0 0"
         else
-            echo "/sf2-web running healthy 0"
+            echo "/sf2-web running healthy 0 0"
         fi ;;
-    *) echo "/sf2-api running healthy 0" ;;
+    *)
+        if [[ "${STUB_MODE}" == "crashloop" ]]; then
+            # ALWAYS `running healthy`, with RestartCount climbing. This is the
+            # case a status-only check cannot see and a single poll cannot
+            # see either: between two polls the container crashed and came back,
+            # and the only evidence is the counter.
+            n="$(cat "${STUB_RESTARTS}" 2>/dev/null || echo 0)"
+            echo $(( n + 1 )) > "${STUB_RESTARTS}"
+            echo "/sf2-api running healthy 0 ${n}"
+        else
+            echo "/sf2-api running healthy 0 0"
+        fi ;;
     esac ;;
 *) echo "stub docker: unhandled '${args}'" >&2; exit 97 ;;
 esac
@@ -248,8 +263,10 @@ run_deploy() {
     PATH="${WORK}/bin:${PATH}" \
     STUB_MODE="${mode}" STUB_ACCOUNT="${ACCOUNT}" \
     STUB_BUCKET="${WORK}/bucket" STUB_PARAMS="${WORK}/params.tsv" \
+    STUB_RESTARTS="${WORK}/restarts" \
     SF2_ROOT="${root}" SYSTEMD_DIR="${systemd}" \
     AWS_DEFAULT_REGION=us-east-1 \
+    HEALTH_INTERVAL="${HEALTH_INTERVAL:-0}" \
         bash "${SCRIPT}" "${sha}" "$@" > "${WORK}/out.txt" 2>&1 < /dev/null
     LAST_STATUS=$?
     set -e
@@ -376,6 +393,46 @@ run_deploy "${SHA_A}" ok "${ROOT}" "${SYS}"
 is     "exit 1"                        "${LAST_STATUS}" 1
 absent "nothing was promoted"          "${ROOT}/current"
 said   "it names the mismatch"         "another commit"
+# Put the fixture back: that sed poisoned SHA_A's release for every scenario
+# after it, and the first symptom was S8's setup deploy failing for S7's reason.
+make_release "${SHA_A}"
+
+# ── S8. a crash loop that reports `running healthy` at every poll ────────────
+# The one the restart policy created, and the one a status-only check cannot
+# see. The stub answers `running healthy` every single time and only moves
+# RestartCount, so the streak is satisfied and the counter is the sole evidence.
+# HEALTH_TIMEOUT is two seconds with no sleep between polls, which is dozens of
+# polls -- far more than HEALTH_STREAK -- so a pass here would mean the counter
+# is not being compared at all.
+say
+say '  S8  a container crash-looping behind running/healthy -> rollback'
+ROOT="${WORK}/s8"; SYS="${WORK}/s8-systemd"
+mkdir -p "${ROOT}/releases" "${SYS}"
+: > "${WORK}/restarts"
+run_deploy "${SHA_A}" ok "${ROOT}" "${SYS}"
+HEALTH_TIMEOUT=2 run_deploy "${SHA_B}" crashloop "${ROOT}" "${SYS}"
+is   "exit 1"                            "${LAST_STATUS}" 1
+is   "current still points at ${SHA_A:0:8}" "$(readlink "${ROOT}/current")" "${ROOT}/releases/${SHA_A}"
+said "it names the restart between polls" "restarted between polls"
+said "the smoke test was never reached"   "SKIPPED"
+
+# ── S9. `up` created nothing at all ─────────────────────────────────────────
+# `ps -aq` printing nothing used to satisfy the health wait, because an empty
+# loop appends nothing to `bad`. Every check after that point is then vacuous
+# rather than wrong, which is the worst way for a deploy to succeed.
+say
+say "  S9  no containers exist -> failure, not 'all healthy'"
+ROOT="${WORK}/s9"; SYS="${WORK}/s9-systemd"
+mkdir -p "${ROOT}/releases" "${SYS}"
+# Two seconds with no sleep, NOT HEALTH_TIMEOUT=0, and the difference decides
+# whether this scenario tests anything. At 0 the deadline expires after one poll
+# and the streak alone fails the deploy, so the assertion passes even with the
+# empty-list check deleted. With time for the streak to complete, only the
+# `seen == 0` test can refuse -- measured both ways.
+HEALTH_TIMEOUT=2 run_deploy "${SHA_A}" nocontainers "${ROOT}" "${SYS}"
+is     "exit 1"                      "${LAST_STATUS}" 1
+absent "current was not created"     "${ROOT}/current"
+said   "it says no containers exist" "no containers exist"
 
 say
 if [[ "${FAILS}" -eq 0 ]]; then

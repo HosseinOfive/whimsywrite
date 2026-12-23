@@ -47,6 +47,12 @@ UNIT_FILES=(sf2-backup.service sf2-backup.timer)
 RELEASE_FILES=("${EXEC_FILES[@]}" "${UNIT_FILES[@]}")
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-180}"
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-120}"
+# How many CONSECUTIVE good polls step 7 needs, and how far apart. Four at five
+# seconds is fifteen seconds of continuous good news; see wait_for_containers
+# for why one poll stopped being enough the moment the services got a restart
+# policy. Overridable so the scenario harness does not have to wait.
+HEALTH_STREAK="${HEALTH_STREAK:-4}"
+HEALTH_INTERVAL="${HEALTH_INTERVAL:-5}"
 DRY_RUN="no"
 SHA=""
 
@@ -298,18 +304,44 @@ compose up -d --remove-orphans
 
 # ── 7. health ────────────────────────────────────────────────────────────────
 step "7. waiting for containers"
+# ONE GOOD POLL IS NOT ENOUGH, since Phase 10 gave every service
+# `restart: unless-stopped`. A container that crashes on startup and is restarted
+# by Docker spends most of its life in `restarting` -- but it passes through
+# `running` on the way, and with a healthcheck it reports `starting` rather than
+# `unhealthy` for the first interval of each attempt. So a single poll landing in
+# that window sees a crash-looping stack as a healthy one, promotes the release,
+# and the smoke test then succeeds or fails depending on which container it was.
+# The restart policy is still right; it just moved the cost here.
+#
+# Two things answer it, and they catch different failures:
+#
+#   * a STREAK of good polls, so a momentary `running` is not a verdict;
+#   * RestartCount, UNCHANGED across the whole streak. A container can crash and
+#     be restarted entirely between two polls five seconds apart and look
+#     `running` in both -- the streak alone would be satisfied, and only the
+#     counter moving reveals it.
+#
+# And "no containers at all" is now a failure. `ps -aq` printing nothing made
+# the old loop report "all containers healthy or completed" and promote a
+# release in which `up` had created nothing, which is the one state where
+# every subsequent check is vacuous rather than wrong.
 wait_for_containers() {
-    local deadline=$(( SECONDS + HEALTH_TIMEOUT )) bad
+    local deadline=$(( SECONDS + HEALTH_TIMEOUT ))
+    local bad streak=0 seen counts prev_counts="" reason=""
     while :; do
         bad=""
+        counts=""
+        seen=0
         # Containers that declare a healthcheck must report healthy. Those that
         # do not are judged on exit: `migrate` is a one-shot that exits 0 and
         # must NOT be read as a failure, while anything that exited non-zero is
         # one.
         while read -r cid; do
             [[ -n "${cid}" ]] || continue
-            read -r name status health code < <(docker inspect "${cid}" --format \
-                '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.ExitCode}}')
+            seen=$(( seen + 1 ))
+            read -r name status health code restarts < <(docker inspect "${cid}" --format \
+                '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.ExitCode}} {{.RestartCount}}')
+            counts+=" ${name}=${restarts}"
             case "${status}:${health}" in
                 running:healthy|running:none) ;;
                 running:starting)  bad+=" ${name}(starting)" ;;
@@ -317,9 +349,34 @@ wait_for_containers() {
                 *)                 bad+=" ${name}(${status}/${health})" ;;
             esac
         done < <(docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" ps -aq)
-        [[ -z "${bad}" ]] && { say "  all containers healthy or completed"; return 0; }
-        (( SECONDS < deadline )) || { say "  STILL NOT READY after ${HEALTH_TIMEOUT}s:${bad}"; return 1; }
-        sleep 5
+
+        if (( seen == 0 )); then
+            bad=" no containers exist for this project"
+        fi
+
+        if [[ -n "${bad}" ]]; then
+            streak=0
+            reason="${bad}"
+        elif [[ -n "${prev_counts}" && "${counts}" != "${prev_counts}" ]]; then
+            # Good right now, and something restarted since the last look. The
+            # polls before this one described a different set of processes, so
+            # the streak starts again from this one.
+            streak=1
+            reason=" a container restarted between polls:${counts}"
+        else
+            streak=$(( streak + 1 ))
+            reason=""
+        fi
+        prev_counts="${counts}"
+
+        if (( streak >= HEALTH_STREAK )); then
+            say "  all containers healthy or completed (${streak} consecutive polls, no restarts)"
+            return 0
+        fi
+        (( SECONDS < deadline )) || {
+            say "  STILL NOT READY after ${HEALTH_TIMEOUT}s (${streak}/${HEALTH_STREAK} good polls):${reason:-${bad}}"
+            return 1; }
+        sleep "${HEALTH_INTERVAL}"
     done
 }
 

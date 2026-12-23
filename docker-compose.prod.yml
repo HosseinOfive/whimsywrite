@@ -12,7 +12,7 @@
 # precisely why one DSN rather than five POSTGRES_* parts was the right call in
 # step 1.
 #
-# Four rules this file exists to enforce, each of which the base file cannot:
+# Five rules this file exists to enforce, each of which the base file cannot:
 #
 #  1. `caddy` is the only service with a host port, and it publishes exactly 80
 #     and 443. `web` publishes NOTHING: a host port on it would be a second,
@@ -28,6 +28,32 @@
 #     two decide whether dev defaults are allowed and whether the session cookie
 #     may travel in clear, and neither should depend on a variable reaching the
 #     instance.
+#  5. EVERY SERVICE RESTARTS, except the one-shot. See below.
+#
+# ── restart: unless-stopped, on all fifteen ─────────────────────────────────
+# Until Phase 10 nothing in either compose file carried a restart policy, so
+# Docker's default of `no` applied: a container that exited stayed exited, and
+# NOTHING BROUGHT THE SITE BACK AFTER A REBOOT. That is not a hypothetical on
+# this host -- the StatusCheckFailed_System alarm's `recover` action reboots the
+# instance, which is the one moment the stack is most expected to come back by
+# itself, and `docker.service` is enabled so the daemon would start with nothing
+# to start.
+#
+# `unless-stopped` rather than `always`, and the difference only shows on
+# daemon start: `always` restarts a container that a human deliberately stopped,
+# so `docker compose stop prometheus` to reproduce a fault would be undone by
+# the next reboot. `unless-stopped` remembers the manual stop. Everything else
+# about the two is identical.
+#
+# It is here and not in docker-compose.yml deliberately. In development a
+# crashed container should stay crashed: that is how a developer sees it, and a
+# restart loop in the background is how an import error becomes a mystery. In
+# production the opposite is true.
+#
+# WHAT IT COSTS, and deploy.sh step 7 pays it: a crash-looping container reports
+# `running` between crashes, so a release that is thoroughly broken can look
+# healthy for a moment. That is why the health wait now requires four
+# consecutive good polls with no RestartCount moving, rather than one.
 #
 # `!reset`, `!override` and `required:` were all verified on Compose 5.8.1 with
 # `docker compose config` before this file relied on them.
@@ -63,11 +89,14 @@ services:
   # unchanged -- they are the same in both environments, and repeating them here
   # would be two places to get the certificate store wrong.
   caddy:
+    # See the header: nothing restarted anything after a reboot.
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-caddy:${IMAGE_TAG}
     profiles: !reset []
 
   web:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-web:${IMAGE_TAG}
     # NO published port. Until step 3 this was the only one in the stack, on 80,
@@ -86,6 +115,7 @@ services:
       API_ORIGIN: http://api:8000
 
   api:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-api:${IMAGE_TAG}
     ports: !reset []
@@ -124,6 +154,7 @@ services:
         required: true
 
   story-tools:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-story-tools:${IMAGE_TAG}
     ports: !reset []
@@ -131,6 +162,7 @@ services:
       APP_ENV: production
 
   character-tools:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-character-tools:${IMAGE_TAG}
     ports: !reset []
@@ -143,6 +175,7 @@ services:
         required: true
 
   knowledge-tools:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-knowledge-tools:${IMAGE_TAG}
     ports: !reset []
@@ -150,6 +183,7 @@ services:
       APP_ENV: production
 
   audio-tools:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-audio-tools:${IMAGE_TAG}
     ports: !reset []
@@ -162,6 +196,7 @@ services:
         required: true
 
   ending-evaluator:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-ending-evaluator:${IMAGE_TAG}
     ports: !reset []
@@ -173,6 +208,7 @@ services:
       MAX_TURNS_FREE: ""
 
   narrative-director:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-narrative-director:${IMAGE_TAG}
     ports: !reset []
@@ -180,6 +216,7 @@ services:
       APP_ENV: production
 
   world-builder:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-world-builder:${IMAGE_TAG}
     ports: !reset []
@@ -187,6 +224,7 @@ services:
       APP_ENV: production
 
   character-director:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-character-director:${IMAGE_TAG}
     ports: !reset []
@@ -194,6 +232,7 @@ services:
       APP_ENV: production
 
   prometheus:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-prometheus:${IMAGE_TAG}
     ports: !reset []
@@ -202,6 +241,7 @@ services:
         condition: service_started
 
   grafana:
+    restart: unless-stopped
     build: !reset null
     image: ${ECR_REGISTRY}/sf2-grafana:${IMAGE_TAG}
     ports: !reset []
@@ -227,9 +267,11 @@ services:
   # against this Redis exactly as they did against ElastiCache: the counter is
   # local now, which makes it more available, not less.
   db:
+    restart: unless-stopped
     profiles: !reset []
     ports: !reset []
 
   redis:
+    restart: unless-stopped
     profiles: !reset []
     ports: !reset []
