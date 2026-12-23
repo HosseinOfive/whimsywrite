@@ -1,0 +1,179 @@
+# promtool unit tests for alerts.yml.
+#
+#   ./scripts/check_alerts.sh
+#
+# ── WHY EVERY CASE ASSERTS THE COMPLETE SET ─────────────────────────────────
+# Each promql_expr_test below queries
+#
+#     count by (alertname) (ALERTS{alertstate="firing"})
+#
+# and lists EVERY alertname expected at that instant. promtool's own
+# alert_rule_test asserts "this alert fired with these labels" and says nothing
+# about the others, so a rule that fires when it should not -- which is how an
+# alerting system teaches people to ignore it -- would pass. Asserting the whole
+# set makes a spurious alert a test failure, and that is the property case 2
+# exists for.
+#
+# The three cases are chosen to cover the two ways these rules can be wrong:
+#
+#   1  everything broken        every rule fires except DailyCapReached
+#   2  both caps reached       ONLY DailyCapReached fires, although the 503s and
+#                              the audio_tools errors a cap produces are all
+#                              present. This is the exclusions test.
+#   3  ordinary bad afternoon  one failed turn, $0.55 of spend, a 2-minute
+#                              scrape gap: NOTHING fires.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ── 1. everything is broken ────────────────────────────────────────────────
+  - interval: 1m
+    name: every failure mode at once
+    input_series:
+      # Two or more failed turns.
+      - series: 'sf2_turn_outcomes_total{job="api",result="failed"}'
+        values: '0+1x40'
+      # Three or more 5xx on a handler that is NOT cap-excluded.
+      - series: 'sf2_http_requests_total{job="api",handler="/games",method="GET",status="5xx"}'
+        values: '0+1x40'
+      # An essential agent failing. One dependency, so the count is 1.
+      - series: 'sf2_dependency_errors_total{job="api",dependency="narrative_director",policy="essential"}'
+        values: '0+1x40'
+      # Narration failing with NO cap refusals to subtract.
+      - series: 'sf2_dependency_errors_total{job="api",dependency="audio_tools",policy="essential"}'
+        values: '0+1x40'
+      # A best-effort agent failing.
+      - series: 'sf2_dependency_errors_total{job="api",dependency="world_builder",policy="best_effort"}'
+        values: '0+1x40'
+      # THE FOUR CAP SERIES ALL EXIST, which is what production looks like:
+      # gateway/metrics.py pre-initialises every (cap, reason) pair to 0, and
+      # NarrationFailing depends on that. `sum(a) - sum(b)` where b matches no
+      # series at all is an EMPTY vector, not a subtraction from zero, so an
+      # absent daily_narration series would make that rule unable to fire.
+      # Verified against the live /metrics output, where all four appear at 0.
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_turns",reason="redis_unavailable"}'
+        values: '0+1x40'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_turns",reason="cap_reached"}'
+        values: '0x40'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_narration",reason="redis_unavailable"}'
+        values: '0x40'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_narration",reason="cap_reached"}'
+        values: '0x40'
+      # Over $1 in 24 hours. 0.05/minute for 40 minutes is $2, and increase()
+      # over [24h] on a 40-minute series extrapolates from what it has.
+      - series: 'sf2_llm_cost_usd_total{job="story-tools",model="gpt-4o-mini",tool="generate_story"}'
+        values: '0+0.05x40'
+      # A target that has been down since the start.
+      - series: 'up{job="audio-tools",instance="audio-tools:9004"}'
+        values: '0x40'
+
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 30m
+        exp_samples:
+          - labels: '{alertname="BestEffortDependencyFailing"}'
+            value: 1
+          - labels: '{alertname="EssentialDependencyFailing"}'
+            value: 1
+          - labels: '{alertname="GatewayErrors"}'
+            value: 1
+          - labels: '{alertname="NarrationFailing"}'
+            value: 1
+          - labels: '{alertname="SpendAboveBudget"}'
+            value: 1
+          - labels: '{alertname="SpendCapUnverifiable"}'
+            value: 1
+          - labels: '{alertname="TargetDown"}'
+            value: 1
+          - labels: '{alertname="TurnsFailing"}'
+            value: 1
+
+  # ── 2. both caps reached, and nothing is wrong ─────────────────────────────
+  # The budget working. Every side effect a cap produces is present: the turn
+  # route 503s, the narration route 503s, and audio_tools records a dependency
+  # error for each refused narration. Only DailyCapReached may fire, once per
+  # cap.
+  #
+  # This is the case that fails if any exclusion is removed, which is the point
+  # of writing it: an alerting system that pages when the budget works is worse
+  # than none, because the next page is ignored too.
+  - interval: 1m
+    name: both caps reached, with the 503s and audio errors they cause
+    input_series:
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_turns",reason="cap_reached"}'
+        values: '0+1x40'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_narration",reason="cap_reached"}'
+        values: '0+1x40'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_turns",reason="redis_unavailable"}'
+        values: '0x40'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_narration",reason="redis_unavailable"}'
+        values: '0x40'
+      # The 503s the refusals produce, on the two excluded handlers. Both forms
+      # of the turn route, because `handler!~"/games/[{]game_id[}]/turn.*"` has
+      # to cover the streaming one as well -- which is the one production
+      # actually uses.
+      - series: 'sf2_http_requests_total{job="api",handler="/games/{game_id}/turn",method="POST",status="5xx"}'
+        values: '0+1x40'
+      - series: 'sf2_http_requests_total{job="api",handler="/games/{game_id}/turn/stream",method="POST",status="5xx"}'
+        values: '0+1x40'
+      - series: 'sf2_http_requests_total{job="api",handler="/narrate/{turn_id}",method="GET",status="5xx"}'
+        values: '0+1x40'
+      # Every refused narration is ALSO an audio_tools dependency error. Same
+      # rate as the narration refusals, so NarrationFailing's subtraction is
+      # exactly zero.
+      - series: 'sf2_dependency_errors_total{job="api",dependency="audio_tools",policy="essential"}'
+        values: '0+1x40'
+      - series: 'up{job="api",instance="api:8000"}'
+        values: '1x40'
+
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 30m
+        exp_samples:
+          # Two series: one per cap. Nothing else.
+          - labels: '{alertname="DailyCapReached"}'
+            value: 2
+
+  # ── 3. an ordinary bad afternoon ───────────────────────────────────────────
+  # One reader's turn failed, the day has cost about $0.55, and a scrape was
+  # missed for two minutes during a container restart. None of that is worth an
+  # email, and each number is just under a threshold on purpose.
+  - interval: 1m
+    name: one failed turn, half the budget, a two-minute gap
+    input_series:
+      # ONE failed turn. increase() extrapolates, so a single step evaluates to
+      # slightly more than 1 -- which is why the threshold is > 1.5 and not > 1.
+      - series: 'sf2_turn_outcomes_total{job="api",result="failed"}'
+        values: '0x9 1x30'
+      # Two 5xx, one below GatewayErrors' threshold of three.
+      - series: 'sf2_http_requests_total{job="api",handler="/games",method="GET",status="5xx"}'
+        values: '0x9 1x4 2x26'
+      # One essential error, one best-effort error: both under their thresholds.
+      - series: 'sf2_dependency_errors_total{job="api",dependency="narrative_director",policy="essential"}'
+        values: '0x9 1x30'
+      - series: 'sf2_dependency_errors_total{job="api",dependency="world_builder",policy="best_effort"}'
+        values: '0x9 1x30'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_turns",reason="cap_reached"}'
+        values: '0x40'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_turns",reason="redis_unavailable"}'
+        values: '0x40'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_narration",reason="cap_reached"}'
+        values: '0x40'
+      - series: 'sf2_spend_cap_refusals_total{job="api",cap="daily_narration",reason="redis_unavailable"}'
+        values: '0x40'
+      # $0.55 for the day, against a $1 threshold.
+      - series: 'sf2_llm_cost_usd_total{job="story-tools",model="gpt-4o-mini",tool="generate_story"}'
+        values: '0x9 0.55x30'
+      # A two-minute scrape gap: `up` is 0 for two samples, well under `for: 5m`.
+      # TargetDown deliberately tolerates this, because every deploy restarts
+      # fourteen containers and an alert that fires on each one is an alert
+      # nobody reads.
+      - series: 'up{job="api",instance="api:8000"}'
+        values: '1x19 0 0 1x18'
+
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
