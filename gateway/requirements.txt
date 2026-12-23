@@ -1,8 +1,15 @@
-fastapi==0.115.6
+fastapi==0.168.4
+# PINNED EXPLICITLY, though nothing imports it directly. Starlette is
+# FastAPI's ASGI layer and arrived as a transitive dependency, so it was the
+# one package here that floated. prometheus-fastapi-instrumentator 8 requires
+# Starlette 1.x while fastapi 0.168 accepts a range spanning the 0.x/1.x
+# boundary, so the resolver's answer depended on the day. These four move
+# TOGETHER or not at all.
+starlette==1.11.2
 uvicorn[standard]==0.34.0
 asyncpg==0.30.0
 bcrypt==4.2.1
-pyjwt==2.10.1
+pyjwt==2.15.0
 email-validator==2.2.0
 mcp==2.3.0
 a2a-sdk==1.2.2
@@ -10,4 +17,4 @@ httpx==0.28.1
 langgraph==1.2.16
 redis==5.2.1
 prometheus-client==0.27.0
-prometheus-fastapi-instrumentator==7.1.0
+prometheus-fastapi-instrumentator==8.1.1
