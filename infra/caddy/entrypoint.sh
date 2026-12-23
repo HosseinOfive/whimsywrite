@@ -23,7 +23,7 @@ set -eu
 if [ -z "${SITE_DOMAIN:-}" ]; then
     echo "caddy: refusing to start: SITE_DOMAIN is not set." >&2
     echo "caddy: it is the hostname this instance serves and requests a" >&2
-    echo "caddy: certificate for -- production: games.hossein.ca," >&2
+    echo "caddy: certificate for -- production: whimsywrite.hpnejatian.com," >&2
     echo "caddy: local rehearsal: localhost (Caddy's internal CA)." >&2
     exit 1
 fi

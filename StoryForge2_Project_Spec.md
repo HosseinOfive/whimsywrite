@@ -133,7 +133,7 @@ Port 3001  → Grafana
 | Observability | Prometheus + Grafana | Metrics and dashboards |
 | Containers | Docker + docker-compose | Full system containerization |
 | Cloud Hosting | AWS Elastic Beanstalk | Production deployment |
-| Domain | Namecheap | games.hossein.ca subdomain |
+| Domain | Namecheap | whimsywrite.hpnejatian.com subdomain |
 
 ---
 
@@ -1106,7 +1106,7 @@ app = FastAPI(title="StoryForge 2.0 API", version="2.0.0")
 # CORS — allow Next.js frontend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "https://games.hossein.ca"],
+    allow_origins=["http://localhost:3000", "https://whimsywrite.hpnejatian.com"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -2126,14 +2126,14 @@ Three bugs were found and fixed along the way, two of them pre-existing; see
 - Write comprehensive `README.md` with architecture diagram, setup instructions, and demo screenshots
 - Final docker-compose review — ensure all services start cleanly with `docker-compose up --build`
 - Deploy to AWS Elastic Beanstalk
-- Configure `games.hossein.ca` subdomain via Namecheap
+- Configure `whimsywrite.hpnejatian.com` subdomain via Namecheap
 - Set up AWS ACM certificate for HTTPS
 - Seed production database with genres
 - Upload lore documents to production Pinecone index
 - Run full end-to-end test in production
 - Draw and add architecture diagram to README (use draw.io or Excalidraw)
 
-**Phase 9 done when:** Site is live at games.hossein.ca, HTTPS working, full story playable in production.
+**Phase 9 done when:** Site is live at whimsywrite.hpnejatian.com, HTTPS working, full story playable in production.
 
 ---
 
@@ -2182,7 +2182,7 @@ Never commit `.env` to git. Add it to `.gitignore` immediately.
 
 ```
 Route 53 / Namecheap DNS
-→ games.hossein.ca
+→ whimsywrite.hpnejatian.com
 → AWS Application Load Balancer
 → AWS Elastic Beanstalk (docker-compose multi-container)
 → Amazon RDS (PostgreSQL — replace local db container)

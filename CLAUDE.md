@@ -372,9 +372,17 @@ Encrypt) and **Postgres and Redis as containers**. Audio stays on instance disk.
     (`@public_host not host localhost *.localhost 127.0.0.1 ::1`), so there is no
     PRODUCTION variable to get wrong, and a rehearsal on `localhost` cannot
     poison a browser that also loads `next dev` on 3001. `max-age=31536000`, **no
-    `includeSubDomains`** (hossein.ca has subdomains this project neither owns nor
-    serves) and **no `preload`** (compiled into browser binaries; removal takes
-    months). Proven both ways on one image with `SITE_DOMAIN` the only difference.
+    `includeSubDomains`** and **no `preload`** (compiled into browser binaries;
+    removal takes months). Proven both ways on one image with `SITE_DOMAIN` the
+    only difference.
+    - The reason given for dropping `includeSubDomains` **used to be wrong**, and
+      the domain change surfaced it: the note said the parent domain has
+      subdomains this project does not serve. HSTS is scoped to the host that
+      **sent** it and to names **beneath** that host, so it never reached
+      `hossein.ca`'s siblings and does not reach `hpnejatian.com`'s. The real
+      reason is that there are no names beneath `whimsywrite.hpnejatian.com`
+      today, so the directive would commit names that do not exist yet to
+      https-only for a year, irrevocably from the server side.
   - **`ENTRYPOINT` resets the base image's `CMD`.** The first caddy container
     exited 0, logged nothing, and was absent from `ps`. The Dockerfile restates
     `CMD` and the entrypoint refuses when `$#` is 0.
@@ -547,7 +555,7 @@ each and the two scanner gaps; this is the engineering shape:
   kept because it costs nothing and matters the day someone un-pins one.
 
 ## Out of scope for Phase 8 (Phase 9 or the backlog)
-AWS deploy at games.hossein.ca, alerting rules, deleting the `p7-*` users, a dark "candlelight" theme, token-level streaming through A2A, and a Redis JWT denylist for instant logout. (Phase 9 step 1 did the published ports and `.env.example`.)
+AWS deploy at whimsywrite.hpnejatian.com, alerting rules, deleting the `p7-*` users, a dark "candlelight" theme, token-level streaming through A2A, and a Redis JWT denylist for instant logout. (Phase 9 step 1 did the published ports and `.env.example`.)
 
 **On the backlog, from Phase 9 step 2.** None was changed in that step, deliberately: the first two are tuning, which does not belong in a structural commit, and the last two are follow-ups the step's own findings opened.
 

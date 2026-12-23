@@ -387,7 +387,7 @@ services:
       # correctly). Grafana builds EVERY asset URL from its root_url, so a
       # root_url naming a port the admin is not browsing serves a dashboard
       # whose CSS and JS are addressed to the wrong place. Overridable as a
-      # whole for production (https://games.hossein.ca/...); a wrong value here
+      # whole for production (https://whimsywrite.hpnejatian.com/...); a wrong value here
       # only breaks the admin iframe, visibly.
       - GF_SERVER_ROOT_URL=${GRAFANA_ROOT_URL:-http://localhost:${WEB_HOST_PORT:-3002}/api/admin/grafana/}
       - GF_SERVER_SERVE_FROM_SUB_PATH=true

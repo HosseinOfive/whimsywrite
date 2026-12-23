@@ -153,5 +153,5 @@ declare -A PARAM_SUGGESTED=(
     [DAILY_NARRATION_CAP]=10
     [DAILY_TURN_CAP]=50
     [JWT_EXPIRY_HOURS]=24
-    [SITE_DOMAIN]=games.hossein.ca
+    [SITE_DOMAIN]=whimsywrite.hpnejatian.com
 )

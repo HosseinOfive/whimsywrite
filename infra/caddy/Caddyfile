@@ -16,7 +16,7 @@
 }
 
 # Substituted by CADDY from its own environment at startup, not by Compose.
-# Production passes games.hossein.ca. The local rehearsal passes `localhost`,
+# Production passes whimsywrite.hpnejatian.com. The local rehearsal passes `localhost`,
 # for which Caddy issues a certificate from its own internal CA instead of
 # talking to Let's Encrypt -- so the entire production shape can be exercised
 # without spending an ACME quota on a dress rehearsal.
@@ -46,7 +46,7 @@
 	# HSTS tells a browser to refuse plain http for this hostname for a year,
 	# and the server cannot take that back: the browser enforces it from its own
 	# cache whatever we send afterwards. That is exactly what we want for
-	# games.hossein.ca, and exactly what must never reach `localhost` -- the
+	# whimsywrite.hpnejatian.com, and exactly what must never reach `localhost` -- the
 	# rehearsal runs THIS EXACT config as localhost, and the same browser also
 	# loads `npm run dev` on http://localhost:3001 and the e2e suite on
 	# http://127.0.0.1:3100. One rehearsal would pin the whole development loop
@@ -61,12 +61,21 @@
 	# max-age=31536000 (one year) is the usual value and what preload lists
 	# require as a floor.
 	#
-	# NOT includeSubDomains: hossein.ca has subdomains this project neither owns
-	# nor serves, and HSTS would speak for all of them.
+	# NOT includeSubDomains. The earlier note here gave the wrong reason -- it
+	# said the parent domain has subdomains this project does not serve, and
+	# HSTS would speak for all of them. It would not: the header is scoped to
+	# the host that SENT it and to names BENEATH that host, so from
+	# whimsywrite.hpnejatian.com it reaches *.whimsywrite.hpnejatian.com and
+	# never hpnejatian.com or its siblings. The conclusion was right for a
+	# different reason, and this is the reason: there are no names beneath this
+	# host today, so includeSubDomains would commit names that DO NOT EXIST YET
+	# to https-only, for a year, with no way back from the server side. A
+	# commitment on behalf of a name nobody has created is one nobody can
+	# evaluate.
 	# NOT preload: that submits the domain to a list compiled into browser
 	# binaries, and removal is a request that takes months to reach users. Both
 	# are right for a site that is certain of its whole domain; this one is a
-	# portfolio project on one subdomain.
+	# portfolio project on one host.
 	@public_host not host localhost *.localhost 127.0.0.1 ::1
 	header @public_host Strict-Transport-Security "max-age=31536000"
 
