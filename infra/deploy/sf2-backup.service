@@ -1,0 +1,18 @@
+# Installed by deploy.sh. One shot; the timer owns the schedule.
+[Unit]
+Description=sf2 nightly database backup to S3
+# It dumps from a running container, so there is nothing to do before Docker is
+# up. Wants= rather than Requires=: if Docker is broken the backup should fail
+# and be visible in the journal, not silently never be attempted.
+Wants=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/sf2/bin/backup.sh
+# The dump is written under /opt/sf2 mode 700 and read from a .env mode 600, so
+# this runs as root. It is a one-shot that exits, not a daemon.
+User=root
+# A backup that hangs must not hold the timer forever: the next night's run
+# would be skipped and nothing would say so.
+TimeoutStartSec=1800

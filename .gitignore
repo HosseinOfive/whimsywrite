@@ -30,7 +30,14 @@ grafana_data/
 .DS_Store
 # Rendered production compose (scripts/render_deploy_compose.sh). Never committed:
 # it is generated, and a careless render could put secrets in it.
-deploy/
+#
+# ANCHORED with a leading slash, which it was not, and the cost was real: an
+# unanchored `deploy/` matches a directory of that name at ANY depth, so it
+# silently swallowed infra/deploy/ -- the six scripts the deploy itself runs.
+# `git add -A` skips ignored paths without a word, so two commits went in whose
+# workflow uploads infra/deploy/deploy.sh while the repository contained no such
+# file. Only the leading slash makes this mean "the render output at the root".
+/deploy/
 
 # Claude Code local overrides: machine-specific, and may name local paths.
 # .claude/settings.json (project-wide) is a deliberate choice to commit or not;

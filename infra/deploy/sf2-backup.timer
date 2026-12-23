@@ -1,0 +1,17 @@
+# Installed by deploy.sh.
+[Unit]
+Description=Run the sf2 database backup nightly
+
+[Timer]
+# 03:17 UTC rather than a round hour: everything that runs at 03:00 competes for
+# the same CPU credits on a burstable instance, and this host has a
+# CPUCreditBalance alarm precisely because that budget is finite.
+OnCalendar=*-*-* 03:17:00 UTC
+# The instance can be stopped, or replaced by the recover action. Persistent
+# makes a missed run happen at the next boot instead of being skipped -- which
+# matters most on exactly the day the host was disrupted.
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
