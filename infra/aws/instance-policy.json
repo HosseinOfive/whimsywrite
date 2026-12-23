@@ -58,6 +58,23 @@
       "Resource": "arn:aws:s3:::sf2-__AWS_ACCOUNT_ID__-us-east-1/backups/*"
     },
     {
+      "Sid": "PublishAlertsToOneTopic",
+      "Effect": "Allow",
+      "Action": "sns:Publish",
+      "Resource": "arn:aws:sns:us-east-1:__AWS_ACCOUNT_ID__:sf2-alarms"
+    },
+    {
+      "Sid": "WriteTheRelayHeartbeatAndNothingElse",
+      "Effect": "Allow",
+      "Action": "cloudwatch:PutMetricData",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "cloudwatch:namespace": "sf2"
+        }
+      }
+    },
+    {
       "Sid": "ListBackupsOnlyAndNotTheDeployPrefix",
       "Effect": "Allow",
       "Action": "s3:ListBucket",

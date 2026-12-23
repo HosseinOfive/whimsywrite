@@ -68,7 +68,25 @@ UNSCOPEABLE = {
 # put-secrets.sh having run first. kms:ViaService is the condition that makes
 # the grant meaningful: decrypt, but only when Systems Manager is the caller on
 # our behalf, which is exactly the SecureString read path and nothing else.
-NEEDS_CONDITION = {"kms:Decrypt"}
+# cloudwatch:PutMetricData is the second: CloudWatch has NO resource type for
+# it at all -- a metric does not exist until it is written, so there is nothing
+# to name in a Resource -- and the only lever AWS provides is the
+# cloudwatch:namespace condition key. Without it this is "write any metric into
+# any namespace in the account", which is how a compromised host poisons the
+# alarms watching it. Rule 9 below checks the key and the value, not merely
+# that a condition exists.
+NEEDS_CONDITION = {"kms:Decrypt", "cloudwatch:PutMetricData"}
+
+# The alert relay publishes to exactly one topic, named in full. A wildcard here
+# would be the most useful thing on the host to an attacker who found it: SNS
+# topics are how this account notifies a human, so publishing to any of them is
+# the ability to send a convincing message AS the infrastructure -- "backup
+# restored successfully", say, on the morning it did not.
+ALERT_TOPIC = "sf2-alarms"
+
+# The relay writes one metric, AlertRelayHeartbeat, and the namespace is the
+# only scope CloudWatch offers. "sf2" exactly: not a prefix, not a pattern.
+METRIC_NAMESPACE = "sf2"
 
 # s3:prefix is a pattern match by nature -- "backups/*" cannot be expressed with
 # StringEquals -- so StringLike is correct there and nowhere else in these
@@ -206,7 +224,42 @@ def check(path: Path) -> list[str]:
                         f"account"
                     )
 
-        # 7. StringLike only where a pattern is unavoidable.
+        # 8. sns:Publish names ONE topic in full. A wildcard in the topic
+        #    name, or Resource "*", is the ability to send a message as this
+        #    infrastructure to whoever is subscribed -- which, for an alerting
+        #    topic, means a convincing lie at the moment it is most believed.
+        if "sns:Publish" in actions:
+            bad = [r for r in resources
+                   if not (isinstance(r, str)
+                           and r.startswith("arn:aws:sns:")
+                           and r.endswith(":" + ALERT_TOPIC)
+                           and "*" not in r)]
+            if bad or not resources:
+                fails.append(
+                    f"{where}: sns:Publish on {bad or resources}, expected one "
+                    f"ARN ending in ':{ALERT_TOPIC}' with no wildcard. Any "
+                    f"other topic is a channel this deployment does not own, "
+                    f"and a wildcard is all of them"
+                )
+
+        # 9. cloudwatch:PutMetricData carries the namespace condition, with the
+        #    EXACT key and value. NEEDS_CONDITION above only asserts that SOME
+        #    condition exists, which a condition on an unrelated key would
+        #    satisfy while narrowing nothing -- and the symptom would be none:
+        #    the heartbeat would keep working.
+        if "cloudwatch:PutMetricData" in actions:
+            ns = (cond.get("StringEquals") or {}).get("cloudwatch:namespace")
+            if ns != METRIC_NAMESPACE:
+                fails.append(
+                    f"{where}: cloudwatch:PutMetricData with "
+                    f"StringEquals cloudwatch:namespace = {ns!r}, expected "
+                    f"{METRIC_NAMESPACE!r}. CloudWatch has no resource type for "
+                    f"this call, so the namespace condition is the ONLY scope "
+                    f"there is: without it the host can write any metric into "
+                    f"any namespace, including the ones its own alarms read"
+                )
+
+        # 10. StringLike only where a pattern is unavoidable.
         for op, pairs in cond.items():
             if "Like" not in op or not isinstance(pairs, dict):
                 continue
