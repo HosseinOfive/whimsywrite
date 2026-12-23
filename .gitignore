@@ -31,3 +31,8 @@ grafana_data/
 # Rendered production compose (scripts/render_deploy_compose.sh). Never committed:
 # it is generated, and a careless render could put secrets in it.
 deploy/
+
+# Claude Code local overrides: machine-specific, and may name local paths.
+# .claude/settings.json (project-wide) is a deliberate choice to commit or not;
+# the .local. file never is.
+.claude/settings.local.json

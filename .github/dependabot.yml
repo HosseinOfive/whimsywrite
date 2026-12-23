@@ -1,0 +1,63 @@
+# Keep the digest pins current, by pull request rather than by hand.
+#
+# Every FROM in this repository is pinned by digest, which makes a base bump a
+# reviewable line in a diff instead of an invisible event -- but only if
+# something proposes the bump. Without this file a digest pin is just a way of
+# never updating, which is strictly worse than a floating tag: the image stops
+# receiving upstream security rebuilds and nobody notices.
+#
+# TARGET-BRANCH IS deploy/aws-ec2, NOT main. `main` is the frozen reference
+# implementation and does not change for deployment reasons; the Dockerfiles'
+# pins, the workflow and infra/ all live here. Dependabot's default is the
+# repository's default branch, so leaving this out would open every PR against
+# main -- which cannot build an image, cannot reach ECR and cannot deploy,
+# because the OIDC trust policy names this branch and only this branch. The PRs
+# would be unmergeable by design and the pins would silently never move.
+version: 2
+updates:
+  # 14 images, 5 distinct bases. Dependabot reads every Dockerfile in the
+  # repository when the directory is "/" with the default recursive behaviour,
+  # so the ten Python services, web, caddy, grafana and prometheus are all
+  # covered without listing fourteen directories that would drift from
+  # docker-compose.yml.
+  - package-ecosystem: docker
+    directory: /
+    target-branch: deploy/aws-ec2
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    labels:
+      - dependencies
+      - docker
+    # Patch and minor only, grouped into one PR per ecosystem. A MAJOR base bump
+    # is a decision -- Alpine 3.24 to 3.25, or Grafana 13 to 14 -- and belongs in
+    # a conversation, not in an automatic PR that passes CI and looks routine.
+    # Those will have to be noticed and done deliberately; that is the intent.
+    groups:
+      base-images:
+        update-types:
+          - patch
+          - minor
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
+
+  # The workflow's third-party actions are pinned to full commit shas with the
+  # version in a comment. Dependabot understands that form and updates both the
+  # sha and the comment, which is the only practical way to keep sha pins from
+  # rotting -- resolving them by hand is how `amazon-ecr-login` nearly got
+  # pinned to a tag OBJECT rather than a commit.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: deploy/aws-ec2
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+    labels:
+      - dependencies
+      - github-actions

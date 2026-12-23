@@ -3,9 +3,16 @@
 # to run its own proxy, and this is it. Everything else sits on internal
 # networks behind the /api/* rewrite.
 #
+# All three stages are pinned by DIGEST to the SAME node:22-alpine, tag in the
+# comment on each. One digest, not three resolutions of a floating tag: a build
+# long enough to straddle an upstream push would otherwise compile in `builder`
+# against one base and run in `runner` on another. Alpine 3.25.1 at this digest
+# -- a different release from caddy's and grafana's 3.24.4, which is why web's
+# finding counts differ from theirs. Dependabot proposes the bump.
+#
 # Node 22 to match the host toolchain (v22.24.0 locally, no engines pin in
 # package.json). Alpine keeps the runtime stage small; nothing here needs glibc.
-FROM node:22-alpine AS deps
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 # `npm ci` and not `npm install`: the lockfile is the input, so a build cannot
@@ -13,7 +20,7 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 
 
-FROM node:22-alpine AS builder
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 WORKDIR /app
 
 # Measured in Phase 9 step 1: the /api/:path* rewrite destination is fixed at
@@ -32,7 +39,7 @@ COPY . .
 RUN npm run build
 
 
-FROM node:22-alpine AS runner
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -49,6 +56,21 @@ ENV PORT=3000
 # for server components. Separate from the ARG above and genuinely overridable
 # here; it is set to the same value because both talk to the same gateway.
 ENV API_ORIGIN=http://api:8000
+
+# Security updates for the Alpine packages, in the only stage that ships.
+# `deps` and `builder` are discarded, so patching them would cost build time and
+# change nothing in the artefact.
+#
+# BEFORE `USER node`, necessarily: apk needs root, and after the switch this
+# fails on /lib/apk/db/lock. web's findings are busybox HIGHs, which nothing on
+# a request path invokes -- the Next server is node, and there is no shell in
+# the request path at all -- but upgrading removes them from the report.
+#
+# THE TRADE-OFF, stated because it is real: this makes the build less
+# byte-reproducible. What makes it acceptable is that the PUSHED image is
+# immutable and tagged by commit sha, and the instance pulls by that tag -- so
+# a deploy is still exactly pinned; it is the rebuild that may differ.
+RUN apk upgrade --no-cache
 
 # node:alpine already ships an unprivileged `node` user (uid 1000). Reusing it
 # beats inventing another: no useradd layer, and the uid is stable across the

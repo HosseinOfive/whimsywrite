@@ -512,6 +512,40 @@ reading it.
 from step 1 and still the sharpest edge here: without it the render bakes real
 secrets into a file that then gets zipped and uploaded.
 
+**Base images are pinned by DIGEST, patched at build time, and bumped by
+Dependabot.** `SECURITY.md` carries the findings, the reachability argument for
+each and the two scanner gaps; this is the engineering shape:
+
+- **Five distinct bases under fourteen images**: `python:3.12-slim` (Debian 13
+  trixie) ×10, `node:22-alpine` (Alpine 3.25.1), `caddy:2.11.9-alpine` and
+  `grafana/grafana:13.4.0` (**both Alpine 3.24.4**, which is why those two
+  report identical counts), and `prom/prometheus:v3.17.0`. **Read a scan report
+  by base image, not by image** — 23 critical across 14 images was three bases.
+- **Every `FROM` carries `@sha256:…` with the tag in a comment.** A floating tag
+  is the opposite of the discipline one layer out, where our own images are
+  tagged by commit SHA precisely so a deploy says what it runs. web pins all
+  **three** stages to one digest, so a long build cannot compile against one
+  base and run on another.
+- **A digest pin with nothing proposing the bump is worse than a floating tag** —
+  the image stops receiving upstream security rebuilds and nobody notices.
+  Hence `.github/dependabot.yml`, **`target-branch: deploy/aws-ec2`** because
+  `main` is frozen and a PR against it could not build, reach ECR or deploy.
+  Major bumps are ignored on purpose: Alpine 3.24→3.25 or Grafana 13→14 is a
+  decision, not a routine green PR.
+- **Build-time upgrades, with the trade-off named**: `apt-get upgrade` (Debian)
+  and `apk upgrade --no-cache` (Alpine wrappers) make the build less
+  byte-reproducible, and that is acceptable only because the **pushed** image is
+  immutable and SHA-tagged, so a *deploy* is still exactly pinned; it is the
+  rebuild that may differ. Grafana needs `USER root` → `USER 472` (by number —
+  the uid owns `/var/lib/grafana`), and web's `apk upgrade` must precede
+  `USER node`.
+- **`prom/prometheus` cannot be patched at all**: busybox base, no package
+  manager, uid 65534. v3.17.0 is already the newest release, so there is nothing
+  to move to and the finding is documented rather than fixed.
+- **`pull: true`** is set, with its scope stated honestly in the workflow: once
+  every `FROM` is digest-pinned it no longer decides *which* base you get. It is
+  kept because it costs nothing and matters the day someone un-pins one.
+
 ## Out of scope for Phase 8 (Phase 9 or the backlog)
 AWS deploy at games.hossein.ca, alerting rules, deleting the `p7-*` users, a dark "candlelight" theme, token-level streaming through A2A, and a Redis JWT denylist for instant logout. (Phase 9 step 1 did the published ports and `.env.example`.)
 

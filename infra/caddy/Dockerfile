@@ -5,7 +5,29 @@
 # other image by commit SHA so that what runs is what CI tested, and a floating
 # base image here would quietly exempt the one container that terminates TLS
 # from that rule.
-FROM caddy:2.11.9-alpine
+# Pinned by DIGEST, tag in the comment. The Caddy version was already pinned to
+# a patch; the ALPINE underneath it was not, and that is where ECR's findings
+# are -- Alpine 3.24.4 here, the same release grafana/grafana:13.4.0 carries,
+# which is why those two images report identical counts.
+#
+# caddy:2.11.9-alpine  (Alpine 3.24.4)
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+
+# Security updates for the Alpine packages. Caddy itself is a static Go binary
+# and does not link Alpine's openssl or zlib -- the findings against those are
+# not reachable from a request here (see SECURITY.md) -- but upgrading is cheap
+# and removes them from the report, which keeps the report worth reading.
+#
+# THE TRADE-OFF, stated because it is real: a build-time upgrade makes the build
+# less byte-reproducible -- two builds of the same commit on different days can
+# install different package versions. What makes that acceptable is the layer
+# above: the PUSHED image is immutable and tagged by commit sha, ECR tag
+# mutability is IMMUTABLE, and the instance pulls by that tag. A deploy stays
+# exactly pinned to one set of bytes; it is the rebuild that may differ, not the
+# artefact.
+#
+# This image runs as root, so no USER dance is needed; grafana's does.
+RUN apk upgrade --no-cache
 
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh

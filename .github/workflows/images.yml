@@ -273,6 +273,17 @@ jobs:
           # slow enough to change how often anyone deploys.
           platforms: linux/amd64
           push: true
+          # Re-resolve every referenced image rather than trusting anything
+          # already resolved. The action's default is false.
+          #
+          # HONEST SCOPE, now that every FROM is digest-pinned: this no longer
+          # decides WHICH base we get -- a digest is a digest. It guarantees the
+          # layers behind that digest are fetched rather than assumed, and it is
+          # what would have mattered while the tags were floating. Kept because
+          # it costs nothing measurable (an unchanged digest is still a cache
+          # hit; only layers above a changed one rebuild) and because the day
+          # someone un-pins a FROM, this is already in place.
+          pull: true
           tags: ${{ steps.ecr.outputs.registry }}/${{ matrix.repo }}:${{ github.sha }}
           # web's API_ORIGIN, which is fixed at BUILD time because it lands in
           # .next/routes-manifest.json. Comes from the compose file's own
