@@ -42,8 +42,9 @@ SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 # read by systemd, which neither needs nor wants an execute bit. The old list
 # installed all five at 0700 into ${SF2_ROOT}/bin -- harmless for the units, but
 # it put two systemd units in a directory of operator commands.
-EXEC_FILES=(backup.sh restore-drill.sh imds-proof.sh)
-UNIT_FILES=(sf2-backup.service sf2-backup.timer)
+EXEC_FILES=(backup.sh restore-drill.sh imds-proof.sh alert-relay.py)
+UNIT_FILES=(sf2-backup.service sf2-backup.timer
+            sf2-alerts.service sf2-alerts.timer)
 RELEASE_FILES=("${EXEC_FILES[@]}" "${UNIT_FILES[@]}")
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-180}"
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-120}"
@@ -475,7 +476,7 @@ if [[ "${OK}" == "yes" ]]; then
     # path would be a timer that silently never runs, and systemd would report
     # it as a unit that simply failed.
     if [[ "${DRY_RUN}" == "yes" ]]; then
-        say "    would install sf2-backup.service/.timer and enable the timer"
+        say "    would install ${#UNIT_FILES[@]} unit files and enable both timers"
     else
         install -d -m 0755 "${SYSTEMD_DIR}"
         # 0644: systemd reads these, it does not execute them. An execute bit
@@ -486,9 +487,30 @@ if [[ "${OK}" == "yes" ]]; then
         systemctl daemon-reload
         # `enable --now` is idempotent: already-enabled is not an error, and the
         # timer is re-armed from the unit file in case the schedule changed.
-        systemctl enable --now sf2-backup.timer > /dev/null 2>&1
-        NEXT="$(systemctl show sf2-backup.timer -p NextElapseUSecRealtime --value 2>/dev/null || true)"
-        say "  backup timer armed${NEXT:+, next run ${NEXT}}"
+        for t in sf2-backup.timer sf2-alerts.timer; do
+            systemctl enable --now "${t}" > /dev/null 2>&1
+            NEXT="$(systemctl show "${t}" -p NextElapseUSecRealtime --value 2>/dev/null || true)"
+            say "  ${t} armed${NEXT:+, next run ${NEXT}}"
+        done
+
+        # THE FIRST BACKUP, ONCE, ON A HOST THAT HAS NEVER PROVEN ONE.
+        #
+        # alert-relay.py alerts when the marker is over 26 hours old, and says
+        # nothing at all when it is ABSENT -- because on a fresh host the only
+        # honest answer is "no backup has happened yet", and an alert for that
+        # would fire on every new instance until 03:17 the next morning.
+        #
+        # That silence is only acceptable if something closes it. So the first
+        # successful deploy to a host with no marker starts one backup. In the
+        # BACKGROUND, via systemd rather than from this script: a pg_dump of a
+        # growing database can take minutes and SSM's Run Command has a timeout,
+        # so blocking here would eventually make the deploy fail for a backup
+        # that was itself working.
+        if [[ ! -e "${SF2_ROOT}/backups/.last-success" ]]; then
+            say "  no proven backup on this host yet: starting one in the"
+            say "  background (journalctl -u sf2-backup.service)"
+            systemctl start --no-block sf2-backup.service || true
+        fi
     fi
 
     [[ "${DRY_RUN}" == "yes" ]] || say "  deployed ${SHA}"

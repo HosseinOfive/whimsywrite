@@ -87,6 +87,20 @@ jobs:
       - name: The IMDS proof cannot pass because something is absent
         run: ./infra/deploy/check_imds_proof.sh
 
+      # A file uploaded but not fetched lets the deploy SUCCEED while never
+      # installing it, which for a timer means silent monitoring.
+      - name: The release file lists in deploy.sh and this workflow agree
+        run: ./infra/deploy/check_release_files.sh
+
+      # The alerting rules, and the relay that delivers them. Both are
+      # dependency-free: promtool comes from the pinned Prometheus image and the
+      # relay's tests are standard library only.
+      - name: The alerting rules fire when they should, and only then
+        run: ./scripts/check_alerts.sh
+
+      - name: The alert relay holds, freezes and retries as specified
+        run: python3 -I infra/deploy/test_alert_relay.py
+
       # The parameter list, .env.example and the rendered bundle must agree.
       # Runs after the render step above, which produces deploy/docker-compose.yml.
       - name: The production parameter list matches what the bundle interpolates
@@ -458,8 +472,17 @@ jobs:
           name: deploy-compose-${{ github.sha }}
           path: bundle
 
-      # Three files, all under deploy/<sha>/, so a release is self-contained and
-      # a rollback reads the same bytes it read the first time.
+      # Every file under deploy/<sha>/, so a release is self-contained and a
+      # rollback reads the same bytes it read the first time.
+      #
+      # THIS LIST AND deploy.sh's RELEASE_FILES MUST AGREE, and nothing connects
+      # them -- one is YAML here, the other a bash array on the host. The
+      # asymmetry is what makes it worth checking: a file fetched but not
+      # uploaded kills every deploy at step 2, loudly, while a file uploaded but
+      # not fetched lets the deploy SUCCEED and simply never installs it. For
+      # sf2-alerts.timer that means the monitoring is off and the only evidence
+      # is an absence of email. infra/deploy/check_release_files.sh asserts both
+      # directions in `verify`.
       #
       # deploy.sh IS UPLOADED PER RELEASE rather than living on the instance,
       # because the script that deploys a commit should be the script FROM that
@@ -476,8 +499,11 @@ jobs:
                    infra/deploy/backup.sh \
                    infra/deploy/restore-drill.sh \
                    infra/deploy/imds-proof.sh \
+                   infra/deploy/alert-relay.py \
                    infra/deploy/sf2-backup.service \
                    infra/deploy/sf2-backup.timer \
+                   infra/deploy/sf2-alerts.service \
+                   infra/deploy/sf2-alerts.timer \
                    infra/aws/validate-params.sh; do
             aws s3 cp "${f}" "s3://${BUCKET}/deploy/${SHA}/$(basename "${f}")" \
               --region "${AWS_REGION}" --only-show-errors

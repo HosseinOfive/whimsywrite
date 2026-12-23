@@ -95,6 +95,14 @@ REMOTE_SIZE="$(aws s3api head-object --bucket "${BUCKET}" --key "backups/${NAME}
     || die "uploaded ${SIZE} bytes but S3 reports ${REMOTE_SIZE}."
 say "  uploaded s3://${BUCKET}/backups/${NAME} (${REMOTE_SIZE} bytes, verified)"
 
+# THE MARKER IS TOUCHED HERE AND NOWHERE ELSE: after the gzip was validated,
+# after the size check, and after S3 confirmed the uploaded length. Its mtime
+# therefore means "a backup was PROVEN at this time", not "a backup was
+# attempted". alert-relay.py reads it, and that distinction is what makes the
+# stale-backup alert worth having -- a run that uploaded a valid, perfectly
+# empty gzip would satisfy systemd's Result=success and would not get here.
+touch "${LOCAL_DIR}/.last-success"
+
 # Local copies are a convenience for a fast restore; S3 is the backup. The
 # bucket's lifecycle rule expires backups/ after 30 days, so retention lives in
 # one place rather than being half here and half there.

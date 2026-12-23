@@ -84,6 +84,23 @@ absent() {
 said() {
     if grep -q -- "$2" <<< "${LAST_OUT}"; then ok "$1"; else bad "$1 (not in the output)"; fi
 }
+# What deploy.sh asked systemd to do, from the stub's log rather than from its
+# own output: a `say` line is what the script CLAIMS, and these three assertions
+# are about what it actually invoked.
+ran() {
+    if grep -qF -- "$2" "${WORK}/systemctl.log" 2>/dev/null; then
+        ok "$1"
+    else
+        bad "$1 (systemctl was never called with: $2)"
+    fi
+}
+never_ran() {
+    if grep -qF -- "$2" "${WORK}/systemctl.log" 2>/dev/null; then
+        bad "$1 (systemctl WAS called with: $2)"
+    else
+        ok "$1"
+    fi
+}
 mode()  { is "$1" "$(stat -c %a   "$2" 2>/dev/null || echo missing)" "$3"; }
 owner() { is "$1" "$(stat -c %U:%G "$2" 2>/dev/null || echo missing)" "$3"; }
 # -x is the question that matters -- "can this be run as ./name" -- and it is
@@ -100,6 +117,42 @@ runnable() {
 # ── the fake bucket ──────────────────────────────────────────────────────────
 # Written once; both SHAs read the same bytes with the tag substituted, which is
 # what CI's envsubst produces.
+# The files deploy.sh fetches, taken from its own arrays rather than restated.
+# Only the assignments are evaluated, in a subshell, so nothing leaks into the
+# harness.
+#
+# EACH ONE REFUSES TO RETURN AN EMPTY LIST, and that guard is not decoration.
+# The first version's sed range stopped at `UNIT_FILES=`, which is now a
+# TWO-LINE assignment, so the eval saw an unterminated array, failed, and
+# returned nothing -- and `for f in $(exec_files)` with an empty list is not an
+# error, it is a loop that runs zero times. The harness went from 72 assertions
+# to 56 and reported SUCCESS. That is the same failure check_imds_proof.sh
+# exists to prevent: a test that passes because something is absent.
+_arrays() {
+    sed -n '/^EXEC_FILES=/,/^RELEASE_FILES=/p' "${HERE}/deploy.sh"
+}
+
+_array() {
+    local name="$1" out
+    out="$(
+        set -euo pipefail
+        # shellcheck disable=SC1090
+        # Only the array assignments at the top of deploy.sh are evaluated.
+        eval "$(_arrays)"
+        eval "printf '%s\\n' \"\${${name}[@]}\""
+    )" || { printf 'HARNESS BROKEN: could not read %s from deploy.sh\n' "${name}" >&2; exit 1; }
+    [[ -n "${out}" ]] || {
+        printf 'HARNESS BROKEN: %s came back EMPTY. Every assertion using it\n' "${name}" >&2
+        printf '  would silently be skipped, and this harness would pass.\n' >&2
+        exit 1
+    }
+    printf '%s\n' "${out}"
+}
+
+release_files() { _array RELEASE_FILES; }
+exec_files()    { _array EXEC_FILES; }
+unit_files()    { _array UNIT_FILES; }
+
 make_release() {
     local sha="$1" dir="${WORK}/bucket/deploy/$1"
     mkdir -p "${dir}"
@@ -114,9 +167,13 @@ EOF
     # Copied from the repository, so the harness proves what the release
     # actually ships rather than a stand-in -- and so a renamed script breaks
     # this instead of being silently untested.
+    # THE LIST IS READ OUT OF deploy.sh, not written here. A hand-written copy
+    # went stale the first time a file was added: every scenario failed at step
+    # 2 with `install: cannot stat .../alert-relay.py`, 48 assertions down, for
+    # a reason that had nothing to do with any of them. Sourcing the arrays
+    # means the fixture is whatever the script under test fetches.
     local f
-    for f in backup.sh restore-drill.sh imds-proof.sh \
-             sf2-backup.service sf2-backup.timer; do
+    for f in $(release_files); do
         cp "${HERE}/${f}" "${dir}/${f}"
     done
     cp "${HERE}/../aws/validate-params.sh" "${dir}/validate-params.sh"
@@ -226,6 +283,11 @@ STUB
 # scratch directory, and this makes the daemon side inert too.
 cat > "${WORK}/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
+# Records every invocation, because two of deploy.sh's decisions are only
+# visible as a systemctl call: which timers get enabled, and whether a first
+# backup is started on a host with no proven backup yet. The file is the only
+# evidence either happened.
+[[ -n "${STUB_SYSTEMCTL_LOG:-}" ]] && printf '%s\n' "$*" >> "${STUB_SYSTEMCTL_LOG}"
 [[ "${1:-}" == "show" ]] && echo "Thu 2026-12-24 03:17:00 UTC"
 exit 0
 STUB
@@ -259,11 +321,13 @@ EOF
 run_deploy() {
     local sha="$1" mode="$2" root="$3" systemd="$4"
     shift 4
+    : > "${WORK}/systemctl.log"
     set +e
     PATH="${WORK}/bin:${PATH}" \
     STUB_MODE="${mode}" STUB_ACCOUNT="${ACCOUNT}" \
     STUB_BUCKET="${WORK}/bucket" STUB_PARAMS="${WORK}/params.tsv" \
     STUB_RESTARTS="${WORK}/restarts" \
+    STUB_SYSTEMCTL_LOG="${WORK}/systemctl.log" \
     SF2_ROOT="${root}" SYSTEMD_DIR="${systemd}" \
     AWS_DEFAULT_REGION=us-east-1 \
     HEALTH_INTERVAL="${HEALTH_INTERVAL:-0}" \
@@ -285,7 +349,7 @@ run_deploy() {
 assert_modes() {
     local root="$1" systemd="$2" rel="$3" f
     say "    -- file modes"
-    for f in backup.sh restore-drill.sh imds-proof.sh; do
+    for f in $(exec_files); do
         mode     "release ${f} is 0755"      "${rel}/${f}"      755
         runnable "release ${f} runs as ./${f}" "${rel}/${f}"
         mode     "bin/${f} is 0755"          "${root}/bin/${f}" 755
@@ -294,7 +358,7 @@ assert_modes() {
     # Sourced, never executed. An execute bit would imply a way of running it
     # that nothing uses.
     mode "release validate-params.sh stays 0644" "${rel}/validate-params.sh" 644
-    for f in sf2-backup.service sf2-backup.timer; do
+    for f in $(unit_files); do
         mode   "${f} is 0644"                  "${systemd}/${f}" 644
         absent "${f} is not in bin"            "${root}/bin/${f}"
     done
@@ -316,11 +380,29 @@ is      "exit 0"                     "${LAST_STATUS}" 0
 is      "current -> ${SHA_A:0:8}"    "$(readlink "${ROOT}/current")" "${ROOT}/releases/${SHA_A}"
 is      ".env holds 14 variables"    "$(grep -c '^[A-Z]' "${ROOT}/releases/${SHA_A}/.env")" 14
 assert_modes "${ROOT}" "${SYS}" "${ROOT}/releases/${SHA_A}"
+# BOTH timers, enabled by name. A timer file installed but never enabled is a
+# unit systemd knows about and never runs, and `systemctl list-timers` does not
+# show it at all -- so the only symptom of forgetting this is that the thing it
+# was meant to do silently does not happen.
+ran    "the backup timer was enabled"  "enable --now sf2-backup.timer"
+ran    "the alert timer was enabled"   "enable --now sf2-alerts.timer"
+# AND THE FIRST BACKUP IS STARTED, because the relay deliberately says nothing
+# when the marker is ABSENT -- an alert for "no backup yet" would fire on every
+# new instance until 03:17 the next morning. That silence is only acceptable
+# because this closes it.
+ran    "a first backup was started"    "start --no-block sf2-backup.service"
 
 # ── S2. a second deploy promotes over the first ──────────────────────────────
 say
 say "  S2  second deploy over a live release"
+# The marker S1's (stubbed) backup would have left. The negative half of the
+# first-backup rule: on a host that has already proven one, a deploy must NOT
+# kick off another -- that is the nightly timer's job, and a pg_dump on every
+# deploy is real I/O on a burstable instance for no new information.
+install -d -m 0700 "${ROOT}/backups"
+touch "${ROOT}/backups/.last-success"
 run_deploy "${SHA_B}" ok "${ROOT}" "${SYS}"
+never_ran "no second backup once one is proven" "start --no-block sf2-backup.service"
 is "exit 0"                      "${LAST_STATUS}" 0
 is "current moved to ${SHA_B:0:8}" "$(readlink "${ROOT}/current")" "${ROOT}/releases/${SHA_B}"
 exists "the previous release is still on disk" "${ROOT}/releases/${SHA_A}/docker-compose.yml"

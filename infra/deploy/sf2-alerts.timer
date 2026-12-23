@@ -1,0 +1,25 @@
+# Installed by deploy.sh.
+[Unit]
+Description=Run the sf2 alert relay every minute
+
+[Timer]
+# EVERY MINUTE IS THE CHECK INTERVAL, NOT THE EMAIL INTERVAL. The relay holds
+# each finding for 3-10 minutes before it says anything and re-sends nothing for
+# 24 hours, so a one-minute cadence buys a tight time-to-detect and costs
+# nothing in noise. It also sets the resolution of the CloudWatch heartbeat
+# alarm: three missed 5-minute periods is 15 minutes, which is only meaningful
+# because a healthy relay writes a point roughly every four.
+OnBootSec=2min
+OnUnitActiveSec=1min
+# A minute is short enough that systemd's default 1-minute accuracy window
+# could coalesce two firings into one. 5 seconds keeps the cadence honest
+# without waking the CPU on its own schedule.
+AccuracySec=5s
+# Deliberately NOT Persistent=true, unlike the backup timer. A missed pass has
+# nothing to catch up on -- the next one re-reads the same world a minute later
+# -- and after a long outage Persistent would fire one pass immediately at boot,
+# before Docker has started, producing an email about containers that are merely
+# not up yet. OnBootSec gives them two minutes.
+
+[Install]
+WantedBy=timers.target

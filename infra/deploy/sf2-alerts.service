@@ -1,0 +1,34 @@
+# Installed by deploy.sh. One pass; the timer owns the loop.
+[Unit]
+Description=sf2 alert relay: deliver Prometheus and host alerts to SNS
+# Wants= rather than Requires=, like the backup unit: if Docker is broken the
+# relay must still RUN, because "Docker is broken" is precisely one of the
+# things it exists to report. A Requires= here would make the relay die of the
+# fault it is meant to notice.
+Wants=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/sf2/bin/alert-relay.py
+# It reads /opt/sf2/current/.env (mode 600), talks to the Docker socket and
+# writes state under /opt/sf2 (mode 700). Root, and a one-shot that exits.
+User=root
+# A PASS MUST NOT OUTLIVE ITS INTERVAL. The timer fires every minute; a hung
+# AWS call or an unanswered HTTPS request would otherwise leave passes stacking
+# up, and systemd would refuse the next start rather than say anything. Every
+# network call in the script has its own timeout as well, and this is the
+# backstop for the ones that do not exist yet.
+TimeoutStartSec=50
+# Lowest priority this host can give it. On a t3.small with a finite CPU credit
+# balance, the monitoring must never be what starves the thing it monitors.
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+# QUIET IN THE JOURNAL, deliberately. This runs 1440 times a day and prints one
+# line per pass; at `info` that is the entire journal within a week, and the
+# backup's output -- which someone actually reads -- would be pushed out of the
+# retention window by the thing watching it. Anything that matters here leaves
+# by email, which is the whole point of the script.
+SyslogLevel=notice
+SyslogIdentifier=sf2-alerts
