@@ -36,3 +36,6 @@ deploy/
 # .claude/settings.json (project-wide) is a deliberate choice to commit or not;
 # the .local. file never is.
 .claude/settings.local.json
+
+# ec2.sh renders the user data here; kept so the dry run names a runnable path
+infra/aws/.user-data.rendered.sh

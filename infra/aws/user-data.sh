@@ -29,7 +29,14 @@ echo "=== sf2 user-data starting: $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
 DOCKER_PKG="docker"
 COMPOSE_PKG="docker-compose-plugin"
 # The pinned fallback. The digest lives in infra/aws/compose.sha256, which
-# ec2.sh substitutes into this script at launch -- see __COMPOSE_SHA256__ below.
+# ec2.sh substitutes it into the COMPOSE_SHA256 assignment below at launch.
+# THAT ASSIGNMENT IS THE ONLY PLACE THE PLACEHOLDER MAY APPEAR, and ec2.sh
+# refuses if this file mentions it anywhere else -- including in a comment
+# like this one, which is why this sentence does not spell it out. A second
+# mention gets substituted too, and the first boot of this host is what that
+# costs: the guard below used to test for the literal token, substitution
+# rewrote the test into one containing the digest, the digest matched it, and
+# a correctly rendered script refused itself with "not substituted".
 COMPOSE_VERSION="v5.8.1"
 COMPOSE_ASSET="docker-compose-linux-x86_64"
 COMPOSE_URL="https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/${COMPOSE_ASSET}"
@@ -87,18 +94,30 @@ else
     echo "PATH A unavailable: ${COMPOSE_PKG} did not install, or installed without"
     echo "        a working \`docker compose\`. Falling back to the pinned release."
 
-    # A placeholder that never got substituted would mean comparing against the
-    # literal string, which `sha256sum -c` rejects -- but it would reject it as
-    # a malformed checksum line, and the log would read like a corrupted
-    # download rather than a broken build step. Caught by name instead.
-    case "${COMPOSE_SHA256}" in
-        *__COMPOSE_SHA256__*|"")
-            echo "REFUSING: the pinned checksum was not substituted into this script."
-            echo "          ec2.sh renders it from infra/aws/compose.sha256; a host"
-            echo "          booted from an unrendered template cannot verify anything."
-            COMPOSE_PATH_TAKEN="FAILED: checksum placeholder not substituted"
-            ;;
-        *)
+    # THE DIGEST IS VALIDATED BY SHAPE, NOT BY COMPARISON WITH THE PLACEHOLDER.
+    # Testing for the literal token is what broke the first boot: the token
+    # appeared in the test itself, substitution rewrote the test to contain the
+    # digest, the digest matched, and a correctly rendered script announced that
+    # it had not been rendered. A shape test cannot fail that way, because the
+    # expression holds nothing the substitution can rewrite.
+    #
+    # It is also strictly broader. An unsubstituted placeholder is caught (it has
+    # underscores and capitals), and so are an empty value, a truncated digest,
+    # uppercase hex and a digest with a stray character -- none of which the old
+    # comparison would have noticed, and every one of which would have reached
+    # `sha256sum -c` as a malformed checksum line, logging like a corrupted
+    # download rather than a broken build step.
+    # A regex, not an extended glob: +([0-9a-f]) would need `shopt -s extglob`,
+    # and without it bash treats the pattern literally and the test always
+    # fails -- a guard that refuses every boot is no better than one that
+    # accepts every boot. =~ needs no shopt and carries the length in itself.
+    if [[ ! "${COMPOSE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "REFUSING: COMPOSE_SHA256 is not a 64-character lowercase hex digest."
+        echo "          got: '${COMPOSE_SHA256}' (${#COMPOSE_SHA256} characters)"
+        echo "          ec2.sh renders it from infra/aws/compose.sha256; a host"
+        echo "          booted from an unrendered template cannot verify anything."
+        COMPOSE_PATH_TAKEN="FAILED: COMPOSE_SHA256 is not a valid digest"
+    else
             # Its own empty directory, and the download is never executed before
             # it is verified.
             COMPOSE_TMP="$(mktemp -d)"
@@ -132,8 +151,7 @@ else
                 fi
             fi
             rm -rf "${COMPOSE_TMP}"
-            ;;
-    esac
+    fi
 fi
 
 # ── 3. swap ──────────────────────────────────────────────────────────────────

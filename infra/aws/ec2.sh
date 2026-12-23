@@ -106,16 +106,77 @@ COMPOSE_PINNED_VERSION="$(grep -oE '^#[[:space:]]*version:[[:space:]]*v[0-9.]+' 
 # reaches it cannot be withdrawn by editing the file afterwards: the instance
 # would have to be replaced. So the check is here, before the launch, rather
 # than in a review comment.
-# The render lives in a private temp directory, never back in the repository.
-WORK="$(mktemp -d)"
-trap 'rm -rf "${WORK}"' EXIT
-chmod 700 "${WORK}"
-RENDERED_USER_DATA="${WORK}/user-data.sh"
-sed "s|__COMPOSE_SHA256__|${COMPOSE_SHA256}|g" "${USER_DATA}" > "${RENDERED_USER_DATA}"
-if grep -q '__COMPOSE_SHA256__' "${RENDERED_USER_DATA}"; then
-    echo "REFUSING: the Compose checksum placeholder survived substitution." >&2
+# ── ONE RENDERED FILE, NAMED, KEPT, AND USED BY BOTH PATHS ───────────────────
+# It used to be rendered into a mktemp directory a trap deleted on exit, and the
+# dry run printed `--user-data "file://<rendered>/user-data.sh"` -- a path that
+# never existed. Since Hossein runs every AWS command himself after reading the
+# dry run, that placeholder path is a command he cannot run, and the obvious
+# repair is to substitute the path that DOES exist: the template. So the dry run
+# and the launch could diverge by design, and the divergence was silent.
+#
+# Now there is exactly one file, at a fixed path, and it is NOT deleted. The dry
+# run prints its real path, `run-instances` reads that same file, and anyone
+# hand-running the printed command gets the identical bytes.
+#
+# Keeping it in the repository directory is safe BECAUSE the credential scan
+# below runs on this very file: user data carries no secret by construction, and
+# that is asserted rather than assumed. It is gitignored so it is never
+# committed, and written under `umask 077`.
+RENDERED_USER_DATA="${HERE}/.user-data.rendered.sh"
+
+# EXACTLY ONE MENTION OF THE PLACEHOLDER, and the substitution targets that one
+# line rather than the whole file. The first boot of this host is what paid for
+# both halves: a global `sed` also rewrote the comment that named the token AND
+# the guard that tested for it, so the guard's pattern came to contain the
+# digest, the digest matched its own pattern, and a correctly rendered script
+# refused itself with "the pinned checksum was not substituted into this
+# script". Anchoring the substitution means a stray mention can no longer be
+# rewritten; refusing a second mention means it cannot go unnoticed either.
+MENTIONS="$(grep -c '__COMPOSE_SHA256__' "${USER_DATA}" || true)"
+if [[ "${MENTIONS}" -ne 1 ]]; then
+    echo "REFUSING: ${USER_DATA} mentions the checksum placeholder on ${MENTIONS}" >&2
+    echo "          lines. It must appear exactly once, on the COMPOSE_SHA256" >&2
+    echo "          assignment. Any other mention -- in a comment, or in a test" >&2
+    echo "          for the placeholder itself -- would also be substituted." >&2
     exit 1
 fi
+( umask 077
+  sed "s|^COMPOSE_SHA256=\"__COMPOSE_SHA256__\"|COMPOSE_SHA256=\"${COMPOSE_SHA256}\"|" \
+      "${USER_DATA}" > "${RENDERED_USER_DATA}" )
+
+# ── THE PRE-LAUNCH ASSERTION ─────────────────────────────────────────────────
+# Called immediately before run-instances in BOTH modes, against the exact file
+# the launch names. Everything above is a reason to believe the render is
+# correct; this is the check that it IS, on the bytes AWS will receive.
+assert_rendered_user_data() {
+    local file="$1" left in_file
+    if [[ ! -f "${file}" ]]; then
+        echo "REFUSING: ${file} does not exist, so there is nothing to launch." >&2
+        exit 1
+    fi
+    # Any placeholder of any name, not just this one. A future marker added to
+    # the template would otherwise reach the instance verbatim.
+    left="$(grep -oE '__[A-Z][A-Z0-9_]*__' "${file}" | sort -u | tr '\n' ' ' || true)"
+    if [[ -n "${left// /}" ]]; then
+        echo "REFUSING: the rendered user data still holds placeholders: ${left}" >&2
+        echo "          File: ${file}" >&2
+        echo "          Launching it would boot a host that cannot verify its" >&2
+        echo "          own Compose binary, and user data cannot be edited" >&2
+        echo "          afterwards -- the instance would have to be replaced." >&2
+        exit 1
+    fi
+    in_file="$(sed -n 's/^COMPOSE_SHA256="\([^"]*\)".*/\1/p' "${file}")"
+    if [[ "${in_file}" != "${COMPOSE_SHA256}" ]]; then
+        echo "REFUSING: the digest in the rendered user data does not match" >&2
+        echo "          ${COMPOSE_SHA_FILE}." >&2
+        echo "            in ${file}: '${in_file}'" >&2
+        echo "            committed:  '${COMPOSE_SHA256}'" >&2
+        echo "          The file may be a stale render from an earlier run." >&2
+        exit 1
+    fi
+    echo "     user data asserted: no placeholders, digest matches ${COMPOSE_SHA_FILE##*/}"
+    echo "       ${file}"
+}
 
 echo
 echo "  checking the user data before any AWS call:"
@@ -283,6 +344,7 @@ if [[ "${DRY_RUN}" == "yes" ]]; then
                   "Name=instance-state-name,Values=pending,running,stopping,stopped" \
         --query 'Reservations[].Instances[].InstanceId' --output text
     echo "      # if that returns nothing:"
+    assert_rendered_user_data "${RENDERED_USER_DATA}"
     show ec2 run-instances \
         --image-id "${AMI_REF}" \
         --instance-type "${INSTANCE_TYPE}" \
@@ -294,7 +356,7 @@ if [[ "${DRY_RUN}" == "yes" ]]; then
         --tag-specifications \
             "ResourceType=instance,Tags=[{Key=Project,Value=${PROJECT_TAG}},{Key=Name,Value=${INSTANCE_NAME}}]" \
             "ResourceType=volume,Tags=[{Key=Project,Value=${PROJECT_TAG}},{Key=Name,Value=${INSTANCE_NAME}}]" \
-        --user-data "file://<rendered>/user-data.sh" \
+        --user-data "file://${RENDERED_USER_DATA}" \
         --region "${REGION}"
     echo "      # NO --key-name: there is no SSH key, because there is no port 22."
     INSTANCE_ID="<INSTANCE_ID>"
@@ -318,6 +380,7 @@ else
         fi
         echo "     exists already: ${INSTANCE_ID}  (NOT re-launched)"
     else
+        assert_rendered_user_data "${RENDERED_USER_DATA}"
         INSTANCE_ID="$(aws ec2 run-instances \
             --image-id "${AMI_REF}" \
             --instance-type "${INSTANCE_TYPE}" \
@@ -361,7 +424,7 @@ if [[ "${DRY_RUN}" == "yes" ]]; then
         --tag-specifications "ResourceType=elastic-ip,Tags=[{Key=Project,Value=${PROJECT_TAG}},{Key=Name,Value=${INSTANCE_NAME}}]"
     echo "      # then, if not already associated with this instance:"
     show ec2 associate-address --instance-id "<INSTANCE_ID>" \
-        --allocation-id "<ALLOC_ID>" --region "${REGION}"
+        --allocation-id "<ALLOC_ID>" --allow-reassociation --region "${REGION}"
     PUBLIC_IP="<ELASTIC_IP>"
 else
     ALLOC_ID="$(aws ec2 describe-addresses --region "${REGION}" \
@@ -378,8 +441,14 @@ else
     ASSOCIATED_TO="$(aws ec2 describe-addresses --allocation-ids "${ALLOC_ID}" \
         --region "${REGION}" --query 'Addresses[0].InstanceId' --output text)"
     if [[ "${ASSOCIATED_TO}" != "${INSTANCE_ID}" ]]; then
+        # --allow-reassociation, because this is exactly the relaunch path: the
+        # address is already allocated and may still be recorded against the
+        # instance being replaced. Without the flag AWS refuses to move an
+        # associated address, and the replacement host comes up on a different
+        # public IP while DNS still points at this one.
         aws ec2 associate-address --instance-id "${INSTANCE_ID}" \
-            --allocation-id "${ALLOC_ID}" --region "${REGION}" > /dev/null
+            --allocation-id "${ALLOC_ID}" --allow-reassociation \
+            --region "${REGION}" > /dev/null
         echo "     associated with ${INSTANCE_ID}"
     else
         echo "     already associated with ${INSTANCE_ID}"

@@ -449,6 +449,27 @@ launch and validates its shape first (64 lowercase hex, the x86_64 asset name,
 exactly one line), because a malformed pin would otherwise reach the instance as
 a checksum that can never match and read like a corrupted download.
 
+**The render is one named file, and the launch asserts on it.** `ec2.sh` writes
+`infra/aws/.user-data.rendered.sh` (gitignored, mode 600, *kept*), the dry run
+prints that real path, and `run-instances` reads that same file. Immediately
+before the launch, `assert_rendered_user_data` checks the bytes AWS will receive:
+no `__…__` placeholder of any name survives, and the digest in the file equals
+`compose.sha256`. It refuses otherwise.
+
+This exists because the first boot failed. The placeholder was substituted
+globally, so it was rewritten in all three places it appeared -- including in
+the guard that tested *for* it. The guard's pattern came to contain the digest,
+the digest matched its own pattern, and a correctly rendered script refused
+itself with "the pinned checksum was not substituted into this script". Three
+changes answer it: the substitution is anchored to the assignment line, a second
+mention anywhere in the template is refused, and the on-host guard validates the
+digest's *shape* (`^[0-9a-f]{64}$`) rather than comparing it with a token --
+an expression holding nothing the substitution can rewrite.
+
+The dry run also used to print `--user-data "file://<rendered>/user-data.sh"`, a
+path that never existed, which made the printed command unrunnable and its
+obvious repair -- the template's path -- silently wrong.
+
 `/opt/sf2/.user-data-status` records `compose-install:` either way. Without it,
 "is this host getting Compose updates through dnf, or frozen at a digest only a
 commit can move" is a question with no answer after the fact.
