@@ -7,9 +7,12 @@ A distributed multi-agent AI storytelling app, built as a portfolio project. Its
 Since Phase 9 step 3 the repository has two long-lived branches, and the split is
 deliberate rather than a workflow habit.
 
-- **`main` is finished.** It is the reference implementation — the thing a reader
-  is pointed at to see the architecture. It does not change for deployment
-  reasons.
+- **`main` is finished, and a GitHub ruleset holds it that way.** It is the
+  reference implementation — the thing a reader is pointed at to see the
+  architecture — and it does not change for deployment reasons. The ruleset is
+  belt to the trust policy's braces: the policy makes a push to `main`
+  *powerless*, the ruleset makes it *not happen*, and the second is what stops a
+  deploy commit landing there by habit at 2am.
 - **`deploy/aws-ec2` holds production configuration**: the single-host compose
   override, the Caddy image, `infra/aws/`, and the GitHub Actions workflow. Every
   commit from step 3 onward goes here.
@@ -315,7 +318,7 @@ No AWS yet. What it established, all of which later steps must respect:
 
 - **The allowlist is `{"development", "test"}`, at every layer.** `gateway/config.py`'s `required()` / `required_bool()` hand out a dev default only inside it; outside, the variable must be set or import raises. Errors name the variable and the `APP_ENV` value and **never a secret's value**. `JWT_SECRET` must be ≥32 chars. `REDIS_URL` is required in prod even though the turn lock fails open at runtime, because step 2's daily turn cap counts in Redis.
 - **`COOKIE_SECURE` is strictly parsed** (`true`/`false` only — `yes` refuses to start), defaults to `true` outside dev, and `false` under production refuses to start.
-- **Compose must not answer the guard's question for it.** `${APP_ENV:-development}` was bug J in YAML: it substituted a *permitted* value before the container started, so a host that never set `APP_ENV` disarmed every guard. All nine Python services now use `${APP_ENV:?...}`. **Never reintroduce `:-` here.** The old `check_fake_guards.sh` could not see this because every case ran `docker run`, which bypasses Compose entirely; there is now a section that goes **through Compose** with an `--env-file` lacking `APP_ENV`.
+- **Compose must not answer the guard's question for it.** `${APP_ENV:-development}` was bug J in YAML: it substituted a *permitted* value before the container started, so a host that never set `APP_ENV` disarmed every guard. All **ten** Python services now use `${APP_ENV:?...}` — the nine of Phase 9 step 1 plus `migrate`, added in step 3. **Never reintroduce `:-` here.** The old `check_fake_guards.sh` could not see this because every case ran `docker run`, which bypasses Compose entirely; there is now a section that goes **through Compose** with an `--env-file` lacking `APP_ENV`.
 - **One `DATABASE_URL`**, not five `POSTGRES_*` parts — RDS needs `?sslmode=require` and parts can't express it (asyncpg 0.30 parses and validates it from the DSN).
 - **No `.env` in the runtime path.** `load_dotenv()` is gone from the gateway; `scripts/seed_genres.py` and `create_tables.py` load it explicitly by path. All ten build contexts exclude `.env` / `.env.*`.
 - **`web` is containerized and is the production entry point** (EB with Compose disables its own nginx). `API_ORIGIN` is read **twice, with two lifetimes**: the `/api/*` rewrite destination is baked into `.next/routes-manifest.json` at **build** time, so it is a build ARG; `src/lib/api/server.ts` reads it at **runtime**. Both default to `http://api:8000`. Standalone output excludes `.next/static` and `public/` — they are copied in explicitly. `server.js` binds `HOSTNAME`, which Docker sets to the container id, so the image sets `HOSTNAME=0.0.0.0`.
@@ -474,7 +477,7 @@ bootstrap by one path.
     so the flag meant to stop something shadowing `gateway.env` stopped it being
     importable at all (`No module named 'gateway'`).
 
-**`check_deploy_compose.py` now has 13 rules plus 2 bundle rules, and three
+**`check_deploy_compose.py` now has 14 rules plus 2 bundle rules, and three
 INVERTED in this step** — caddy is the only publisher (80 and 443, host port
 equal to container port), and caddy, db, redis and migrate **must** start under
 the default profile. Rule 13 asserts the half that actually failed: a migrate
@@ -554,101 +557,564 @@ each and the two scanner gaps; this is the engineering shape:
   every `FROM` is digest-pinned it no longer decides *which* base you get. It is
   kept because it costs nothing and matters the day someone un-pins one.
 
-## Out of scope for Phase 8 (Phase 9 or the backlog)
-AWS deploy at whimsywrite.hpnejatian.com, alerting rules, deleting the `p7-*` users, a dark "candlelight" theme, token-level streaming through A2A, and a Redis JWT denylist for instant logout. (Phase 9 step 1 did the published ports and `.env.example`.)
+### Phase 9 step 4: the host, the deployment and the operator scripts — **done**
 
-**On the backlog, from Phase 9 step 2.** None was changed in that step, deliberately: the first two are tuning, which does not belong in a structural commit, and the last two are follow-ups the step's own findings opened.
+**Live at https://whimsywrite.hpnejatian.com.** One `t3.small`
+(`i-0d5a3b192851648d3`) in `us-east-1`, Elastic IP `44.217.115.78`, release
+`69d30e8`, with **Caddy terminating TLS** and **Postgres, Redis, Prometheus and
+Grafana as containers beside the application** — **16 services** under one
+Compose project named `sf2`: the 14 images this repository builds, plus upstream
+`postgres` and `redis`. One of the 14 is `migrate`, a one-shot that exits 0 and
+which `api` and `character-tools` wait on with
+`service_completed_successfully`, so development, CI and production create the
+schema by the same path.
 
-- **The lore planner never chooses to stop.** In the one measured real turn it used all three of `MAX_ROUNDS`, issuing three searches; the loop ended because the cap ran out, not because the model said it had enough. Its prompt tokens (3591) are nearly 3× `generate_story`'s, since each round carries the accumulated results. Consider `MAX_ROUNDS = 2`: roughly a 4% saving on every turn, and on that evidence round 3 added little.
-- **The planner's queries come out conversational, not as search terms** — *"Can you provide more details about the Neon Market and its role in cybernetic black markets?"* rather than a noun phrase. Structured output seems to make the model chattier than tool-call arguments did. Retrieval still worked (2 chunks), and embedding search tolerates verbosity, but terse queries usually retrieve better. Prompt tuning in `plan_lore_search`.
-- **Four agents still stringify MCP content into their error messages.** `agents/narrative_director/agent.py` (×3: `search_lore`, `plan_lore_search`, `generate_story`), `agents/ending_evaluator/agent.py` and `agents/character_director/agent.py` all raise `RuntimeError(f"... failed: {r.content}")`, which interpolates a list of content parts and yields `[TextContent(type='text', text='…', annotations=None)]`. The gateway's `unwrap()` was fixed in step 2 (`gateway/services/mcp_client.py`'s `error_text()`); these were left because nothing parses them — they are logged, and `narrative_director`'s are swallowed by the best-effort planning `try/except`. One line each, but they have no shared helper, so fixing them means either four copies of `error_text()` or a shared module across four build contexts.
-- **Replace the cost estimates with measured data.** `.env.example`'s budget table rests on ONE measured turn plus a ~280-tokens-of-context-per-turn assumption; the sensitivity table there shows 50 turns/day landing anywhere between 93% and 143% of the $0.50 target depending on that one number. After a week of real use, read `sf2_llm_cost_usd_total` out of Grafana — broken down by `tool`, which now includes `plan_lore_search` — and replace the estimated rows with real per-turn figures. The caps make overspend bounded in the meantime, so this is measurement, not risk.
+`infra/aws/README.md` is the long form: every resource, every setting and the
+reason for each. What follows is the shape, the parts a later change must not
+break, and the commands to operate it.
 
-**On the backlog, from Phase 9 step 3.** None was changed in that step: the first
-two are small and unrelated to deployment, and the third is a decision rather
-than a fix.
+#### The single host, and the managed design it was chosen over
 
+| | this | the managed design |
+|---|---|---|
+| compute | one t3.small under Compose | Elastic Beanstalk, Compose platform |
+| database | `postgres` container on the instance's 30 GB encrypted gp3 root volume | RDS |
+| cache / locks | `redis` container | ElastiCache |
+| TLS | Caddy, Let's Encrypt, in a container | ALB + ACM |
+| audio | instance disk | EFS or S3 |
+| **cost** | **~$21/month** | **~$70/month** |
+
+The managed design is a **documented scale-up path, not a deleted idea**, and one
+decision is what keeps it a swap rather than a rewrite: **one `DATABASE_URL`**,
+not five `POSTGRES_*` parts. RDS needs `?sslmode=require` and parts cannot
+express it, so a move is a new parameter value and nothing else. `.env.example`
+frames both stores that way.
+
+What the single host genuinely costs: there is **no redundancy**. A failure of
+the hardware under it is covered by the `StatusCheckFailed_System` alarm's
+`recover` action, which keeps the instance id and the Elastic IP so DNS never
+changes; a failure *inside* the guest is not, and is deliberately not — `recover`
+fixes none of those and would reboot in a loop. The answer to losing the host is
+the nightly backup and a relaunch, which is why the restore drill exists and is
+run rather than assumed.
+
+#### The pipeline: five jobs, three of them with no AWS credentials at all
+
+```
+push to deploy/aws-ec2
+  -> verify     repository-only checks, the build matrix, tsc, lint   (no AWS)
+  -> e2e        the faked stack, 10 tests, then "nothing was bought"  (no AWS)
+  -> images     14 images, built and pushed             (push role: ref sub)
+  -> bundle     render + envsubst of exactly two variables (no AWS)
+  -> deploy     upload to S3, then SSM        (deploy role: environment sub)
+       |
+       +- MANUAL APPROVAL -- `environment: production` names a reviewer
+       +- the INSTANCE pulls, writes .env, replaces the stack, smoke-tests
+```
+
+- **Images are tagged only by full commit SHA; ECR tags are IMMUTABLE; there is
+  no `latest`.** Rollback is a tag change to a tag that still means what it
+  meant.
+- **Every base image is pinned by digest** and patched at build time, bumped by
+  Dependabot against this branch. See `SECURITY.md`.
+- **CI never connects to the host.** It writes to S3 and asks SSM to run a
+  command; the instance fetches what it needs with its own role. That is why the
+  security group has no port 22 and no CI address range in it.
+- **`deploy.sh` is uploaded per release, not installed on the host**, so a
+  rollback runs the deploy logic *from the commit it is rolling back to*.
+
+#### Two OIDC roles, because `environment:` changes the subject
+
+| role | subject suffix | when |
+|---|---|---|
+| `sf2-github-actions-ecr` | `ref:refs/heads/deploy/aws-ec2` | every push, unattended |
+| `sf2-github-actions-deploy` | `environment:production` | only after approval |
+
+A job with an `environment:` presents `...:environment:production` as its OIDC
+subject **instead of** the branch ref — not as well as. So the push jobs cannot
+assume the deploy role and the deploy job cannot assume the push role, and the
+approval is not a setting the workflow could bypass by editing itself: remove
+`environment:` and the credential exchange fails. A single role trusting both
+strings would be **assumable from a plain branch push**, and the gate would still
+appear in the GitHub UI while protecting nothing.
+
+Both subjects are **ID-qualified** —
+`repo:<owner>@<owner_id>/<repo>@<repo_id>:<suffix>` — derived in one place by
+`infra/aws/github-subject.sh`, so the two roles cannot drift. **CloudTrail is
+how that was found**; the diagnosis and the `aws cloudtrail lookup-events`
+command are at the top of this file, and they are the thing to reach for the
+next time a credential exchange fails with an error that names no claim.
+
+#### Access: SSM only, and the containers cannot reach the instance role
+
+**There is no SSH and no port 22**, inbound or in the security group.
+Administration is `aws ssm start-session`: the agent dials out, access is an IAM
+decision rather than an `authorized_keys` file, and every session is logged in
+CloudTrail against a named principal.
+
+The instance role can read every SecureString under `/sf2/prod`, so a container
+reaching the metadata service would turn the blast radius of a web bug into the
+blast radius of the AWS account. Two launch settings prevent it:
+`HttpTokens=required` (IMDSv1's plain GET is refused, so an SSRF that can only
+make a GET gets nothing) and **`HttpPutResponseHopLimit=1`** (a container's
+packets cross the Docker bridge, which costs the one hop the token response has).
+
+**Proven on the host, 2026-12-23**, not inferred:
+
+```
+host: token OK, role sf2-instance readable        IMDSv1 -> HTTP 401
+inside the running api container: token=ERR_TimeoutError  v1=HTTP_401
+```
+
+Re-run it with `sudo /opt/sf2/bin/imds-proof.sh`. It is read-only and prints
+only the *size* of any credential it fetches — an access key id in output that
+SSM stores would be the exact leak the script is about. `check_imds_proof.sh`
+asserts that the proof cannot report a pass because a probe tool is **absent**,
+which is a bug it has already had once.
+
+#### Secrets: Parameter Store, and how a rotation works
+
+Fourteen parameters under `/sf2/prod`, eight of them SecureString. They reach
+the host **only** as `/opt/sf2/releases/<sha>/.env`, mode 600 root:root, written
+under `umask 077`, never passed as an argument and never echoed into the log SSM
+stores.
+
+```fish
+./infra/aws/put-secrets.sh --list              # names, types, versions. No values.
+./infra/aws/put-secrets.sh --only JWT_SECRET   # prompts; then redeploy
+```
+
+**A rotation takes effect on the next release**, because the instance reads
+parameters at deploy time rather than continuously — so the old value stays live
+until then, which is a property to rely on rather than a gap. Rotating a password
+whose DSN is derived from it rewrites both; `--only POSTGRES_PASSWORD` refuses
+rather than writing half the change.
+
+Values are validated **twice, at two different events**: `put-secrets.sh` at the
+prompt, and `deploy.sh` on what actually came back, from the file Compose will
+read. Both source the same `infra/aws/validate-params.sh`, uploaded with the
+release, and `deploy.sh` refuses to deploy if it is missing.
+
+`APP_ENV` and `COOKIE_SECURE` are **not stored**. They are literals in
+`docker-compose.prod.yml`, because an environment that can be set wrongly will
+be, and those two decide whether dev defaults are permitted and whether the
+session cookie may travel in clear.
+
+#### Backups, and the drill that proves they restore
+
+Nightly at **03:17 UTC** (`sf2-backup.timer`, `Persistent=true`, five-minute
+jitter): `pg_dump | gzip`, uploaded to `backups/`, expired by the bucket's
+lifecycle rule after 30 days so retention lives in one place. Installed by
+`deploy.sh` on a **successful** release, not by user data — user data runs once
+ever, so a mistake in a timer installed there is only fixable by replacing the
+host.
+
+**The backup is judged on the artefact, not on an exit code.** `pg_dump`'s status
+is lost to the `| gzip`, so the script asserts the gzip decompresses, is over
+1000 bytes, and contains `CREATE TABLE` or `COPY` — which is what catches a dump
+taken while the `db` container was down, a perfectly valid, perfectly empty gzip.
+
+First production backup: `backups/sf2-20261223T195449Z.sql.gz`, uploaded and
+size-verified against S3. **The restore drill passed on it** — users 1, games 1,
+turns 7, genres 3 — restoring into a throwaway container with no shared network,
+no published port, a password that lives only in that process, and **no volume at
+all**, so `docker rm` takes the data with it.
+
+#### Promoting an admin
+
+There is **no route that grants a tier**, deliberately: an endpoint that could
+make an admin would be the most valuable target on a site with open
+registration, and the spend caps are the only thing bounding what a stolen admin
+token can buy. So it is one statement, by hand, against the live database.
+
+```fish
+aws ssm start-session --target i-0d5a3b192851648d3 --region us-east-1
+# then, on the host:
+sudo -i
+cd /opt/sf2/current
+docker compose --env-file .env -f docker-compose.yml exec -T db \
+    psql -U postgres -d storyforge \
+    -c "UPDATE users SET tier='admin', updated_at=NOW() WHERE email='<address>'"
+docker compose --env-file .env -f docker-compose.yml exec -T db \
+    psql -U postgres -d storyforge -tAc "SELECT email, tier FROM users WHERE tier='admin'"
+```
+
+Two things about that, both of which matter:
+
+- **`start-session`, not `send-command`.** SSM stores a Run Command's parameters
+  and its output, readable by anyone holding `ssm:GetCommandInvocation`. A
+  `send-command` carrying this SQL would write a real user's email address into
+  that history, where it long outlives the one-off it was part of.
+- **The new tier does not apply until the user signs in again.** `tier` is a
+  claim in the JWT and `get_current_user` reads it from the token on every
+  request, never from the database, so an existing cookie keeps saying `free`
+  for up to `JWT_EXPIRY_HOURS` (24). Log out, log in; the admin link then
+  appears. This is the same property the **Redis JWT denylist** on the Phase 10
+  list would address from the other direction.
+
+Verified: with the account promoted, `/admin` renders live Grafana panels
+through the admin-gated gateway proxy, and Grafana has no published port of its
+own.
+
+#### Production lore
+
+`whimsywrite-lore` holds **36 chunks, 12 per genre**, in a namespace per genre,
+loaded from `lore/` by `scripts/embed_lore.py` and nothing else — no probe
+vectors, no leftovers from a test. The count is reproducible offline, which is
+why it is worth stating:
+
+```fish
+scripts/venv/bin/python scripts/embed_lore.py --dry-run   # 36 chunks across 3 genres
+```
+
+`PINECONE_INDEX` is **not** in Parameter Store and must not be: it is read only
+by `create_index.py` and `embed_lore.py`, which are developer tooling run by
+hand. Requiring it would refuse every deploy, including a rollback, with a
+message blaming Parameter Store. The production load is therefore an explicit
+environment override on the command line, with `--dry-run` first — it prints
+every chunk and writes nothing.
+
+#### What step 4 added to the checkers
+
+Everything below runs with no AWS credentials and no stack, except where noted.
+
+| Script | Asserts |
+|---|---|
+| `infra/aws/check_params.py` | 8 rules: Parameter Store, `.env.example` and the rendered bundle agree three ways, including that `deploy.sh`'s own `REQUIRED_PARAMS` matches `params.sh` |
+| `infra/aws/check_iam_policies.py` | 7 rules on all three inline policies: no wildcards, `Resource: "*"` only where AWS leaves no choice and only with a condition, `ssm:SendCommand` confined to `tag:Project=sf2` |
+| `infra/aws/check_s3_lifecycle.sh` | the bucket's retentions as well as the limits — a lifecycle rule is a standing instruction to delete data |
+| `infra/deploy/check_imds_proof.sh` | the IMDS proof cannot pass because something is **absent** (6 scenarios) |
+| `infra/deploy/check_deploy.sh` | `deploy.sh` end to end against stubbed aws, docker, curl and systemctl (7 scenarios, 65 assertions). **Needs a root-equivalent namespace, so it is run by hand, not in `verify`** |
+
+`scripts/check_deploy_compose.py` is now **14 rules plus 2 bundle rules**; rule
+14 pins the Compose project name to `sf2`, which is what makes `up` from a new
+release directory *replace* the running stack instead of starting a second one
+beside it with empty volumes.
+
+#### Scanning, and what it does not see
+
+```fish
+./infra/aws/scan_report.sh                     # per-image CVE counts for HEAD's tag
+./infra/aws/scan_report.sh --detail sf2-api <sha>
+```
+
+Read a report **by base image, not by image**: ten of the fourteen are the same
+`python:3.12-slim`, so its findings are counted ten times. `scan_report.sh` is
+read-only by construction — its only AWS call reads a result `scanOnPush`
+already produced — and **always exits 0**, because a CVE in a base image is
+information for a human deciding whether to bump it, and turning it into a
+deploy gate is a separate decision needing a dependency scanner too. **ECR basic
+scanning sees OS packages only**, not `requirements.txt` or `package-lock.json`.
+`SECURITY.md` carries the residual rows, the reachability argument for each, the
+measured IMDS result, and the three things a scan cannot tell you — no fixed-in
+data, no dependencies, and nothing at all about how the image is run.
+
+## Runbook: the production host
+
+Everything here needs AWS credentials for `us-east-1` and nothing else — no SSH
+key, no VPN, no bastion. `i-0d5a3b192851648d3` is the instance; targeting is by
+**tag** wherever SSM allows it, because a replaced instance (the `recover`
+action, or a relaunch) is then reached without editing anything.
+
+Blocks that begin with `aws` or `./infra/...` run **on the laptop**, where the
+shell is fish. Anything after `sudo -i`, and anything under `/opt/sf2`, runs
+**on the host**, where it is bash.
+
+**Deploy.** Push the branch; approve the run.
+
+```fish
+git push origin deploy/aws-ec2
+# GitHub -> Actions -> images -> the `deploy` job waits for a reviewer
+```
+
+Nothing before `deploy` can touch the host, and `deploy` cannot start without a
+human.
+
+**Do not re-run the whole workflow on a commit that has already been pushed.**
+ECR tag mutability is `IMMUTABLE`, so `images` fails with
+`ImageTagAlreadyExists` — which is the setting working, not a fault. Use GitHub's
+**Re-run this job** on `deploy` alone: its `needs` and the bundle artefact are
+still satisfied from the original run. If the run itself is gone, deploy by hand
+through SSM, below.
+
+**Deploy by hand**, exactly as CI does it, when the workflow itself is the
+problem:
+
+```fish
+aws ssm start-session --target i-0d5a3b192851648d3 --region us-east-1
+sudo -i
+# /opt/sf2/bin/deploy-<sha>.sh is left behind by whichever run last deployed
+# that SHA. For any other SHA, fetch it the way CI does -- the script that
+# deploys a commit is the script FROM that commit:
+ACCT=$(aws sts get-caller-identity --query Account --output text)
+aws s3 cp s3://sf2-$ACCT-us-east-1/deploy/<sha>/deploy.sh /opt/sf2/bin/deploy-<sha>.sh \
+    --region us-east-1
+chmod 0755 /opt/sf2/bin/deploy-<sha>.sh
+/opt/sf2/bin/deploy-<sha>.sh <sha> --dry-run   # prints every mutating command
+/opt/sf2/bin/deploy-<sha>.sh <sha>
+```
+
+The Session Manager shell is bash, not fish, so the `$()` above is bash's.
+
+**Roll back.** A rollback is a deploy of an older SHA, and it needs no network:
+that release directory still holds its own compose file and its own `.env`, and
+the images are still in the local Docker cache — which matters, because the
+failure being recovered from may be S3, Parameter Store or ECR itself.
+
+```fish
+ls /opt/sf2/releases                      # the last 15 are in ECR; these are on disk
+readlink /opt/sf2/current                 # what is live now
+cd /opt/sf2/releases/<older-sha>
+sudo docker compose --env-file .env -f docker-compose.yml up -d --remove-orphans
+sudo ln -sfn /opt/sf2/releases/<older-sha> /opt/sf2/current
+```
+
+`deploy.sh` does this itself when a release fails its own smoke test, and leaves
+`current` untouched; the two commands above are for rolling back a release that
+came up and is *wrong*.
+
+**Open a shell.**
+
+```fish
+aws ssm describe-instance-information --region us-east-1 \
+    --filters Key=InstanceIds,Values=i-0d5a3b192851648d3 \
+    --query 'InstanceInformationList[].[PingStatus,AgentVersion]' --output table
+aws ssm start-session --target i-0d5a3b192851648d3 --region us-east-1
+sudo -i; cd /opt/sf2/current
+docker compose --env-file .env -f docker-compose.yml ps -a
+docker compose --env-file .env -f docker-compose.yml logs --tail 100 api web caddy
+```
+
+`ps -a`, not `ps`: a one-shot that exited and a container that died during
+startup are both invisible to `ps` and are exactly what you need to see. An
+**empty** `describe-instance-information` list means the agent has not registered
+yet — wait, it is not broken.
+
+**Rotate a secret.**
+
+```fish
+./infra/aws/put-secrets.sh --list                   # no values are ever printed
+./infra/aws/put-secrets.sh --only <NAME>
+# then redeploy: the instance reads Parameter Store at deploy time, not continuously
+```
+
+**Back up now.**
+
+```fish
+sudo /opt/sf2/bin/backup.sh --dry-run
+sudo /opt/sf2/bin/backup.sh
+systemctl list-timers sf2-backup.timer              # is the nightly one armed
+journalctl -u sf2-backup.service -n 50              # did last night's run work
+```
+
+**Restore drill.** Do this after any change to the schema or to Postgres' major
+version, and at least whenever you want to keep believing in the backups.
+
+```fish
+sudo /opt/sf2/bin/restore-drill.sh                  # newest backup in S3
+sudo /opt/sf2/bin/restore-drill.sh /path/to/a.sql.gz
+```
+
+It restores into a throwaway container that cannot reach production, asserts
+`users`, `games` and `turns` exist, prints row counts, and requires at least one
+seeded genre — a dump that restores but has no genres is not a database this
+application could serve from.
+
+**Prove the container boundary.**
+
+```fish
+sudo /opt/sf2/bin/imds-proof.sh
+```
+
+**Scan report.** Read-only, exits 0 whatever it finds.
+
+```fish
+./infra/aws/scan_report.sh <40-hex>
+./infra/aws/scan_report.sh --detail sf2-api <40-hex>
+```
+
+**Before pushing anything**, the whole local suite, none of which touches AWS:
+
+```fish
+./scripts/render_deploy_compose.sh                       # renders, then checks
+python3 -I scripts/check_deploy_compose.py deploy/docker-compose.yml
+python3 -I infra/aws/check_params.py deploy/docker-compose.yml
+python3 -I infra/aws/check_iam_policies.py
+python3 -I infra/aws/check_trust_policy.py --kind push   infra/aws/gha-trust-policy.json
+python3 -I infra/aws/check_trust_policy.py --kind deploy infra/aws/gha-deploy-trust-policy.json
+./infra/aws/check_lifecycle_policy.sh
+./infra/aws/check_s3_lifecycle.sh
+./scripts/check_cap_twins.sh
+./infra/deploy/check_imds_proof.sh
+./infra/deploy/check_deploy.sh                           # needs unshare -r; run by hand
+./scripts/check_fake_guards.sh                           # boots every image; slow
+cd web; npx tsc --noEmit; npm run lint; npm run e2e
+```
+
+## Phase 10: the backlog
+
+Every open item, from Phase 9 steps 1–4 and before, in one list. **None of these
+is started.** Each says what it is, why it was not done, and — where there is
+one — the trap waiting in it, because the reason something was deferred is
+usually the most useful thing known about it.
+
+### Operations
+
+- **Alerting rules.** Prometheus has the metrics and Grafana draws them, but
+  nothing pages. The host has two CloudWatch alarms (`StatusCheckFailed_System`
+  with the `recover` action, and `CPUCreditBalance`) and the application has
+  none: a spend cap hitting its limit, a turn failure rate, a 5xx rate and the
+  nightly backup not running are all silent. **Start with the backup**, which is
+  the only one whose failure is invisible *and* unrecoverable — `OnFailure=` on
+  `sf2-backup.service` pointed at a unit that writes to SNS is most of it.
+- **A README and an architecture diagram.** `README.md` is currently one mermaid
+  graph of the LangGraph nodes and nothing else: no description of what the
+  project is, no diagram of the deployed system, no screenshots. This is a
+  portfolio project whose front door is that file.
+- **Terraform (or CDK) for `infra/aws/`.** Deliberately not done: there are a
+  handful of resources, all created once, and the thing that actually needs to be
+  reviewable is *what the trust policy permits* — which reads better as 20 lines
+  of JSON with a checker beside it than as HCL plus a state file nobody else can
+  apply. It becomes right the moment there is a second environment, because then
+  the question changes from "is this policy correct" to "are these two the same".
+- **`migrate` keeps no record of what it has applied.** It re-applies every
+  `.sql` file on every boot, which is safe only because every statement is
+  `IF NOT EXISTS` or `WHERE NOT EXISTS` — and the destructive-statement guard
+  (`DROP`, `TRUNCATE`, `DELETE FROM`, matched statement-initially) is what keeps
+  that true, by refusing anything that could not be re-run. The right trade at
+  two files: a `schema_migrations` table is a second thing to get right, and a
+  mis-recorded row is harder to recover from than a redundant
+  `CREATE TABLE IF NOT EXISTS`. **It stops being the right trade at the first
+  one-way data change** — a backfill, a column rename, a constraint added to
+  existing rows — none of which can be made idempotent by construction. At that
+  point **add the ledger, do not weaken the guard**.
 - **`cap.spec.ts` hard-codes the default Compose project.** Its `compose()`
   helper shells out with `-f docker-compose.yml -f docker-compose.e2e.yml` and no
   `-p`, so under any other project name it reports `service "api" is not running`
-  and the two cap tests fail while all eight e2e tests pass. Found while
-  reproducing the CI failure in a `ci-repro` project to keep dev data out of
-  reach; `COMPOSE_PROJECT_NAME=ci-repro npm run e2e` works around it. CI uses the
-  default project, so nothing is broken today — but the next person who reaches
-  for an isolated project will lose the same twenty minutes. One `-p
-  ${process.env.COMPOSE_PROJECT_NAME ?? "sf2_prototype"}` in the helper.
-- **`audio_cache` exists in the dev database and is deliberately NOT migrated.**
+  and the two cap tests fail while all eight e2e tests pass. CI uses the default
+  project, so nothing is broken today — but the next person who reaches for an
+  isolated project loses the same twenty minutes.
+  `COMPOSE_PROJECT_NAME=ci-repro npm run e2e` is the workaround; the fix is one
+  `-p ${process.env.COMPOSE_PROJECT_NAME ?? "sf2_prototype"}` in the helper.
+- **`audio_cache` exists in the dev database and is deliberately not migrated.**
   Five columns, zero rows, and the only mention anywhere is
-  `StoryForge2_Project_Spec.md:234` — no `.py`, `.ts` or `.sql` references it,
-  and `audio_tools` has no database access at all (narration caches on disk; its
-  env carries `REDIS_URL` and `DAILY_NARRATION_CAP`, not `DATABASE_URL`). It was
+  `StoryForge2_Project_Spec.md:234` — no `.py`, `.ts` or `.sql` refers to it, and
+  `audio_tools` has no database access at all (narration caches on disk). It was
   created by hand from the spec and never used. Adding it to `001_schema.sql`
-  would mean shipping a table nothing reads; the decision is to delete it from
-  dev instead, which is why dev shows 6 tables and a fresh database shows 5.
-  **If narration audio ever gets a database-backed cache, this is the table to
-  revive — write the migration then, not now.**
-- **`migrate` keeps no record of which migrations it has applied.** It re-applies
-  every `.sql` file on every boot, which is safe only because every statement is
-  `IF NOT EXISTS` or `WHERE NOT EXISTS` — the destructive-statement guard is what
-  keeps that true, by refusing anything that could not be re-run. It is the right
-  trade at two files: a `schema_migrations` table is a second thing to get right,
-  and a mis-recorded row is harder to recover from than a redundant
-  `CREATE TABLE IF NOT EXISTS`. It stops being the right trade when a migration
-  must be written as a one-way data change (a backfill, a column rename, a
-  constraint added to existing rows) — none of which can be made idempotent by
-  construction. **At that point add the ledger, don't weaken the guard.**
+  would mean shipping a table nothing reads, so the decision is to **delete it
+  from dev** instead, which is why dev shows 6 tables and a fresh database shows
+  5. If narration ever gets a database-backed cache, this is the table to revive
+  — write the migration then.
+- **The `p7-*` dev users.** `p7-free@example.com` and its two
+  siblings exist in the development database only. **Production seeds no
+  users and no admin**, by construction and proven empirically (a database
+  migrated and never registered against has `users=0`), so this is housekeeping
+  in dev rather than exposure in production.
 
-- **Nothing scans the dependencies.** ECR basic scanning (`scanOnPush`) compares
-  installed OS packages against the Clair CVE database for the base image's
-  distribution and **stops there** — it does not look at `requirements.txt` or
-  `package-lock.json`. So the 23 critical / 86 high the first scan reported are
-  entirely Debian and Alpine packages, and a clean report would say the base
-  images are current while telling us nothing about `fastapi`, `langgraph`,
-  `a2a-sdk`, `next` or anything else we actually chose. Add `pip-audit` across
-  the ten Python requirements files and `npm audit` (or `osv-scanner`, which
-  covers both ecosystems in one pass and would avoid ten separate pip-audit
-  invocations) to the `verify` job. **Decide the gate separately from the
-  report**: this project's `scan_report.sh` deliberately exits 0 whatever it
-  finds, and a dependency scanner that fails the build on a transitive advisory
-  with no fix available would block deploys for something nobody can act on. The
-  likely shape is report-always, fail only on a CRITICAL with a fix.
+### Security
 
-**On the backlog, from the image-hardening pass.** Both remove a whole class of
-finding rather than patching instances of it, which is why neither was done in a
-commit whose job was to stop the bleeding. `SECURITY.md` has the current rows.
-
-- **Rebuild Prometheus as a multi-stage image onto a distroless base**, copying
-  the static Go binary and dropping busybox entirely. That deletes all six
-  remaining busybox findings at once, and every future one, because there would
-  be no shell, no coreutils and no package manager in the image at all —
-  `prom/prometheus` ships a **full busybox** (every applet from `awk` to `wget`
-  to `vi`) purely so the image has a shell, and Prometheus itself invokes none
-  of it. `/bin/prometheus` and `/bin/promtool` are both real Go binaries, so the
-  copy is two files plus `/etc/prometheus/prometheus.yml`.
-  - **The healthcheck question, checked first, as it should be: there is no
-    healthcheck.** Neither the compose file nor `prom/prometheus:v3.17.0`
-    declares one (`Config.Healthcheck` is `null` on the running container), and
-    nothing in the stack depends on Prometheus being healthy. So a distroless
-    move breaks nothing today. It does **close the door on the easy version of
-    one**: the obvious `wget -qO- localhost:9090/-/healthy` works only because
-    busybox provides `wget`. If a healthcheck is ever wanted, add it *before* the
-    distroless move and it will have to be an exec-form probe that needs no
-    shell — which is a reason to do these in that order, not a reason to skip the
-    move.
-  - The cost is owning a build we currently get upstream: a new `FROM` to track,
-    and the chance of missing a file the binary expects at runtime (console
-    templates, for instance, are absent from this image but exist in others).
+- **Nothing scans the dependencies.** ECR basic scanning compares installed **OS
+  packages** against the Clair database for the base image's distribution and
+  stops there — it never reads `requirements.txt` or `package-lock.json`. So a
+  completely clean report would say the base images are current while telling us
+  nothing about `fastapi`, `langgraph`, `a2a-sdk` or `next`. Add `pip-audit`
+  across the ten Python requirements files and `npm audit`, or `osv-scanner`,
+  which covers both ecosystems in one pass and avoids ten invocations. **Decide
+  the gate separately from the report**: a scanner that fails the build on a
+  transitive advisory with no fix available blocks deploys for something nobody
+  can act on. The likely shape is report-always, fail only on a CRITICAL with a
+  fix.
+- **Rebuild Prometheus onto a distroless base.** A multi-stage image copying the
+  static Go binary deletes all six remaining busybox findings at once, and every
+  future one, because there would be no shell, no coreutils and no package
+  manager in the image at all. `prom/prometheus` ships a **full busybox** purely
+  so the image has a shell, and Prometheus invokes none of it;
+  `/bin/prometheus` and `/bin/promtool` are real Go binaries, so the copy is two
+  files plus `prometheus.yml`. **Checked first, as it should be: there is no
+  healthcheck** — neither the compose file nor the upstream image declares one,
+  and nothing depends on Prometheus being healthy — so the move breaks nothing
+  today. It does close the door on the *easy* version of one: the obvious
+  `wget -qO- localhost:9090/-/healthy` works only because busybox provides
+  `wget`. If a healthcheck is ever wanted, add it **before** the distroless move,
+  as an exec-form probe needing no shell. The cost is owning a build we get
+  upstream today.
 - **A minimal Python base, to drop `perl-base` and `util-linux`.** Those two
-  packages are the entire remaining Debian finding set, and neither is invoked by
-  anything: the services run `uvicorn`/`python main.py` and never shell out.
-  Distroless `python3` or a `-slim` build with the packages removed would delete
-  twenty of the twenty-one remaining criticals in one change, across ten images.
-  - **Measure before committing to it.** Distroless Python pins its own CPython
-    patch version independently of the `python:` tags, has no shell (so
-    `docker compose exec … sh` stops working, which this project has leaned on
-    for every spend-cap and guard proof), and `pip install` must happen in a
-    builder stage. The ten Dockerfiles are near-identical, so the change is
-    mechanical — but `check_fake_guards.sh` boots every image across 61 cases and
-    is the thing that would have to keep passing.
+  packages are the entire remaining Debian finding set, and nothing invokes
+  either: the services run `uvicorn` / `python main.py` and never shell out.
+  Distroless `python3`, or a slim build with the packages removed, would delete
+  twenty of the twenty-one remaining criticals in one change across ten images.
+  **Measure before committing**: distroless Python pins its own CPython patch
+  version independently of the `python:` tags, has no shell (so
+  `docker compose exec … sh` stops working, which every spend-cap and guard proof
+  in this project has leaned on), and `pip install` must move to a builder
+  stage. The ten Dockerfiles are near-identical so the change is mechanical —
+  but `check_fake_guards.sh` boots every image and is the thing that has to keep
+  passing.
+- **A Redis JWT denylist, for instant logout and instant demotion.** `tier` and
+  `sub` are claims in the token and `get_current_user` reads them from the token
+  on every request, never from the database — so a logout leaves a valid
+  credential in the wild until it expires, and a tier change (see *Promoting an
+  admin*) does not take effect until the user signs in again. A denylist keyed
+  by `jti` in Redis fixes both directions. Note what it would cost: the gateway's
+  auth path currently touches no store at all, and `services/locks.py` fails
+  **open** precisely because Redis is allowed to be absent. An auth check that
+  failed open would be a bypass, and one that failed closed would make Redis a
+  hard dependency of signing in.
 
-**Not on the backlog, and deliberately so:** "restore the spec's story constants". `SEGMENT_WORDS` 60–90, delta 12–25 and `ENDING_WORDS` 120–180 are the shipped values, not loosened test values. At the 60 chars/s reveal a 150–200-word segment takes ~17s to finish appearing and a 300–400-word ending ~35s, and at a delta of 5–15 a free 10-turn story almost always ends on `turn_limit` before reaching progress 100. The full reasoning is beside the constants in `mcp_servers/story_tools/main.py`. Changing them is a product decision about pacing, not a cleanup.
+### Cost and model behaviour
+
+- **Replace the cost estimates with measured data.** `.env.example`'s budget
+  table rests on **one** measured turn plus a ~280-tokens-of-context-per-turn
+  assumption, and its own sensitivity table shows 50 turns/day landing anywhere
+  between 93% and 143% of the $0.50 target depending on that one number. After a
+  week of real use, read `sf2_llm_cost_usd_total` out of Grafana — broken down by
+  `tool`, which includes `plan_lore_search` — and replace the estimated rows. The
+  caps make overspend bounded meanwhile, so this is measurement, not risk.
+- **The lore planner never chooses to stop.** In the one measured real turn it
+  used all three of `MAX_ROUNDS`, issuing three searches; the loop ended because
+  the cap ran out, not because the model said it had enough. Its prompt tokens
+  (3591) are nearly 3× `generate_story`'s, since each round carries the
+  accumulated results. Consider `MAX_ROUNDS = 2`: roughly 4% off every turn, and
+  on that evidence round 3 added little.
+- **The planner's queries come out conversational, not as search terms** —
+  *"Can you provide more details about the Neon Market and its role in cybernetic
+  black markets?"* rather than a noun phrase. Structured output appears to make
+  the model chattier than tool-call arguments did. Retrieval still worked (2
+  chunks) and embedding search tolerates verbosity, but terse queries usually
+  retrieve better. Prompt tuning in `plan_lore_search`.
+- **Token-level streaming through A2A.** Story text is generated inside an MCP
+  tool behind an A2A agent, so it arrives **whole** when the narrative node
+  finishes; the 60 chars/s paced reveal is what makes it read as a stream, and
+  that limit is documented rather than faked. Real token streaming needs A2A
+  `message/stream` plus MCP progress notifications, end to end.
+
+### Code quality
+
+- **Four agents still stringify MCP content into their error messages.**
+  `agents/narrative_director/agent.py` (×3: `search_lore`, `plan_lore_search`,
+  `generate_story`), `agents/ending_evaluator/agent.py` and
+  `agents/character_director/agent.py` all raise
+  `RuntimeError(f"... failed: {r.content}")`, which interpolates a list of
+  content parts and yields
+  `[TextContent(type='text', text='…', annotations=None)]`. The gateway's
+  `unwrap()` was fixed in step 2 (`gateway/services/mcp_client.py`'s
+  `error_text()`); these were left because nothing parses them — they are
+  logged, and `narrative_director`'s are swallowed by the best-effort planning
+  `try/except`. One line each, but they have no shared helper, so fixing them
+  means either four copies of `error_text()` or a shared module across four build
+  contexts.
+
+### Product
+
+- **A dark "candlelight" theme.** The palette in `globals.css` is aged rag paper
+  on purpose, and a dark variant is a second set of contrast numbers to measure,
+  not a `prefers-color-scheme` block.
+
+**Not on the backlog, and deliberately so:** "restore the spec's story
+constants". `SEGMENT_WORDS` 60–90, delta 12–25 and `ENDING_WORDS` 120–180 are the
+shipped values, not loosened test values. At the 60 chars/s reveal a 150–200-word
+segment takes ~17s to finish appearing and a 300–400-word ending ~35s, and at a
+delta of 5–15 a free 10-turn story almost always ends on `turn_limit` before
+reaching progress 100. The full reasoning is beside the constants in
+`mcp_servers/story_tools/main.py`. Changing them is a product decision about
+pacing, not a cleanup.

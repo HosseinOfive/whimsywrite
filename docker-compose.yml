@@ -140,12 +140,13 @@ services:
       # moved from Python into YAML, and check_fake_guards.sh could not see it
       # because every case ran `docker run`, never Compose.
       #
-      # `:?` makes `docker compose up` refuse instead. Declared on all nine
-      # Python services, including the four that do not read APP_ENV yet
-      # (character-tools and three agents): the rendered compose file is then a
-      # complete statement of which environment the stack believes it is in, and
-      # a guard added to any of them later is armed on the day it lands rather
-      # than on the day someone remembers this file.
+      # `:?` makes `docker compose up` refuse instead. Declared on all TEN
+      # Python services -- the nine of Phase 9 step 1 plus `migrate`, which reads
+      # it through gateway.env's IS_DEV -- including the four that do not read
+      # APP_ENV yet (character-tools and three agents): the rendered compose file
+      # is then a complete statement of which environment the stack believes it
+      # is in, and a guard added to any of them later is armed on the day it
+      # lands rather than on the day someone remembers this file.
       - APP_ENV=${APP_ENV:?APP_ENV must be set (development, test or production)}
       - PROMETHEUS_DISABLE_CREATED_SERIES=True
       - OPENAI_API_KEY=${OPENAI_API_KEY}
