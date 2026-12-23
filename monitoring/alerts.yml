@@ -1,0 +1,209 @@
+# What is worth waking someone for, and what each alert means for a reader.
+#
+# Loaded by prometheus.yml's `rule_files` and baked into the image, which is why
+# `promtool check config` runs in the Dockerfile: a rule file with a typo is
+# loaded as ZERO rules and Prometheus starts cleanly anyway. Nothing fires, the
+# dashboards keep working, and the only symptom is silence -- which is also what
+# a healthy system looks like.
+#
+# ── COUNTS, NOT PERCENTAGES ─────────────────────────────────────────────────
+# This site serves one reader at a time. A 50% error rate is one failed request
+# out of two, which on a Tuesday afternoon is one person reloading; a rate
+# threshold tuned for that is either deafening or useless. So every threshold
+# here is an absolute count over 15 minutes, and the question each asks is "did
+# this happen more than once", not "what fraction".
+#
+# `increase()` EXTRAPOLATES to the window edges, so a counter that moved twice
+# in 15 minutes evaluates to something like 2.1 rather than exactly 2. Comparing
+# with `> 2` would then be satisfied by a single event whose extrapolation
+# rounded up. Every threshold is therefore written as a half-integer: `> 1.5`
+# means "two or more", `> 2.5` means "three or more", `> 0.5` means "at least
+# one". This is not pedantry; `> 1` and `> 1.5` differ on exactly the case the
+# alert is about.
+#
+# ── THE EXCLUSIONS ARE LOAD-BEARING ─────────────────────────────────────────
+# A spend cap refusing a turn is a DELIBERATE 503, and a refused narration is
+# ALSO counted as an audio_tools dependency error. Without the exclusions below,
+# the budget working as designed looks exactly like an outage -- and the first
+# thing it would do is page at midnight on the day the site gets some traffic,
+# teaching whoever is on the other end to ignore the next one. Each exclusion
+# says which metric double-counts what.
+groups:
+  - name: sf2
+    rules:
+      # ── turns ───────────────────────────────────────────────────────────
+      - alert: TurnsFailing
+        # result="failed" is an ESSENTIAL agent raising, which the gateway turns
+        # into a 502. It is already separate from cap_reached, conflict and
+        # lock_busy in TURN_RESULTS, so this needs no exclusion: the deliberate
+        # refusals have their own result values and never land here.
+        expr: sum(increase(sf2_turn_outcomes_total{result="failed"}[15m])) > 1.5
+        keep_firing_for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Two or more turns failed in the last 15 minutes"
+          description: >-
+            A reader pressed a choice and got an error instead of a story. The
+            turn cost nothing and the game is unchanged, but the story is stuck
+            until an agent answers. Start with:
+            docker compose -f /opt/sf2/current/docker-compose.yml
+            --env-file /opt/sf2/current/.env logs --tail 100 api narrative-director
+
+      - alert: GatewayErrors
+        # The two handlers excluded here are the ones that return 503 BY DESIGN
+        # when a daily cap is reached. They have their own alerts
+        # (DailyCapReached, NarrationFailing) that can tell a refusal from a
+        # fault, which this metric cannot: the instrumentator groups status to
+        # 5xx, so a cap refusal and a crash are the same series.
+        expr: >-
+          sum(increase(sf2_http_requests_total{job="api",status="5xx",handler!~"/games/[{]game_id[}]/turn.*|/narrate.*"}[15m])) > 2.5
+        keep_firing_for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Three or more gateway 5xx responses outside the capped routes"
+          description: >-
+            Something other than a spend cap is returning server errors, so
+            pages may not load at all. Readers see WhimsyWrite's error copy or a
+            blank page. Start with:
+            docker compose -f /opt/sf2/current/docker-compose.yml
+            --env-file /opt/sf2/current/.env logs --tail 200 api
+
+      # ── dependencies ────────────────────────────────────────────────────
+      - alert: EssentialDependencyFailing
+        # audio_tools is excluded even though its policy is `essential`, because
+        # a narration refused by the daily cap is counted here too. Narration
+        # gets NarrationFailing, which subtracts the refusals; everything else
+        # essential is a story that cannot be told.
+        expr: >-
+          sum by (dependency) (increase(sf2_dependency_errors_total{policy="essential",dependency!="audio_tools"}[15m])) > 1.5
+        keep_firing_for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Essential dependency {{ $labels.dependency }} is failing"
+          description: >-
+            {{ $labels.dependency }} is an agent the turn pipeline cannot
+            continue without, so affected turns become 502s and no story
+            advances. Start with:
+            docker compose -f /opt/sf2/current/docker-compose.yml
+            --env-file /opt/sf2/current/.env ps -a {{ $labels.dependency }}
+
+      - alert: NarrationFailing
+        # audio_tools errors MINUS narration cap refusals. The subtraction is
+        # the whole rule: both are counted, and only the difference is a fault.
+        # A reader at the cap is told narration returns at midnight, which is
+        # the budget working; a reader whose narration 503s for any other reason
+        # is looking at a broken feature.
+        expr: >-
+          sum(increase(sf2_dependency_errors_total{dependency="audio_tools"}[15m]))
+          - sum(increase(sf2_spend_cap_refusals_total{cap="daily_narration"}[15m])) > 1.5
+        keep_firing_for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Narration is failing for reasons other than the daily cap"
+          description: >-
+            Premium readers who turn narration on get an error. Stories still
+            read normally, so this is not an outage. Start with:
+            docker compose -f /opt/sf2/current/docker-compose.yml
+            --env-file /opt/sf2/current/.env logs --tail 100 audio-tools
+
+      - alert: BestEffortDependencyFailing
+        # Higher threshold and a lower severity on purpose: graph.py CATCHES
+        # these, so the story still arrives -- with less world detail or without
+        # a character beat. It is worth knowing and not worth waking for.
+        expr: >-
+          sum by (dependency) (increase(sf2_dependency_errors_total{policy="best_effort"}[15m])) > 2.5
+        keep_firing_for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Best-effort dependency {{ $labels.dependency }} is failing"
+          description: >-
+            {{ $labels.dependency }} is failing but the graph catches it, so
+            stories still arrive with less lore or no new character detail.
+            Readers see a working site. Start with:
+            docker compose -f /opt/sf2/current/docker-compose.yml
+            --env-file /opt/sf2/current/.env logs --tail 100 {{ $labels.dependency }}
+
+      # ── the spend caps ──────────────────────────────────────────────────
+      - alert: SpendCapUnverifiable
+        # reason="redis_unavailable" is the caps failing CLOSED: the counter
+        # could not be read, so the turn was refused rather than admitted. One
+        # occurrence is enough, because this is the state where the site refuses
+        # everyone AND the thing protecting the budget is gone. Compare the turn
+        # lock, which fails OPEN for the opposite reason.
+        expr: sum by (cap) (increase(sf2_spend_cap_refusals_total{reason="redis_unavailable"}[15m])) > 0.5
+        keep_firing_for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Spend cap {{ $labels.cap }} cannot be checked -- Redis is unreachable"
+          description: >-
+            The cap failed closed, so readers are being refused and no money is
+            being spent. The site is effectively down for new turns until Redis
+            answers. Start with:
+            docker compose -f /opt/sf2/current/docker-compose.yml
+            --env-file /opt/sf2/current/.env ps -a redis
+
+      - alert: DailyCapReached
+        # INFO, and keep_firing_for 6h rather than 10m. This is the budget
+        # doing its job; the only reason to say anything is that readers are
+        # being turned away, and the useful form of that message is one email
+        # for the rest of the day rather than one every evaluation.
+        expr: sum by (cap) (increase(sf2_spend_cap_refusals_total{reason="cap_reached"}[15m])) > 0.5
+        keep_firing_for: 6h
+        labels:
+          severity: info
+        annotations:
+          summary: "Daily cap {{ $labels.cap }} reached -- readers are being turned away"
+          description: >-
+            The budget is working as designed. Readers are told the allowance
+            resets at midnight UTC, and nothing is broken. If this happens often
+            the cap is the thing to revisit, not the code:
+            see DAILY_TURN_CAP / DAILY_NARRATION_CAP in .env.example.
+
+      - alert: SpendAboveBudget
+        # `or vector(0)` on each half, because a sum over a metric with NO
+        # series at all returns an EMPTY result rather than 0 -- and empty plus
+        # anything is empty, so without it one quiet service would make the
+        # whole expression disappear and the alert could never fire. The two
+        # metrics live in different services (story-tools and knowledge-tools
+        # for LLM calls, audio-tools for TTS), so "one of them has no series
+        # yet" is the normal state on a fresh deploy.
+        expr: >-
+          (sum(increase(sf2_llm_cost_usd_total[24h])) or vector(0))
+          + (sum(increase(sf2_tts_cost_usd_estimated_total[24h])) or vector(0)) > 1
+        keep_firing_for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "More than $1 of model spend in the last 24 hours"
+          description: >-
+            Measured spend is above the daily budget the caps were sized for
+            (~$0.50/day). Readers are unaffected; the bill is not. Check the
+            per-tool breakdown in Grafana, then
+            DAILY_TURN_CAP in Parameter Store.
+
+      # ── the targets ─────────────────────────────────────────────────────
+      - alert: TargetDown
+        # `for: 5m` rather than keep_firing_for: this is the one rule whose
+        # input is a gauge rather than a counter, so it is true the instant a
+        # scrape fails and would fire on a container restart during a deploy.
+        # Five minutes is longer than any deploy's restart window.
+        expr: up == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus cannot scrape {{ $labels.job }}"
+          description: >-
+            {{ $labels.job }} has not answered a scrape for five minutes. If it
+            is `api` the site is down; if it is a tool server, turns using it
+            fail. Note that every OTHER alert here is blind while this one
+            fires, because they are all computed from metrics this target
+            stopped reporting. Start with:
+            docker compose -f /opt/sf2/current/docker-compose.yml
+            --env-file /opt/sf2/current/.env ps -a

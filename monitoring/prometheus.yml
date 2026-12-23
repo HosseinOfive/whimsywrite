@@ -2,6 +2,18 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+# The alerting rules. Baked into the image beside this file, so a deploy ships
+# the rules and the config it was validated against as one artefact.
+#
+# A rule file Prometheus cannot parse is loaded as ZERO rules and the server
+# starts cleanly, which is why monitoring/prometheus/Dockerfile runs
+# `promtool check config` at BUILD time: the only symptom of a broken rule file
+# at run time is that nothing ever fires, and that is indistinguishable from a
+# healthy system. The relay also treats "zero loaded rules" as a fault for the
+# same reason.
+rule_files:
+  - /etc/prometheus/alerts.yml
+
 scrape_configs:
   - job_name: api
     static_configs:

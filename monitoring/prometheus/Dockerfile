@@ -31,3 +31,14 @@
 # prom/prometheus:v3.17.0  (busybox; no package manager)
 FROM prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
 COPY prometheus.yml /etc/prometheus/prometheus.yml
+COPY alerts.yml /etc/prometheus/alerts.yml
+
+# VALIDATED AT BUILD TIME, because the run-time failure is silence. Prometheus
+# loads a rule file it cannot parse as zero rules and starts anyway: no error in
+# the log that anyone reads, dashboards all working, and nothing ever fires --
+# which looks exactly like a healthy system. `check config` follows rule_files,
+# so this validates both documents and the reference between them.
+#
+# The base is busybox with no package manager, but it does ship /bin/sh and
+# /bin/promtool, so this needs nothing installed. Verified on this digest.
+RUN ["/bin/promtool", "check", "config", "/etc/prometheus/prometheus.yml"]
