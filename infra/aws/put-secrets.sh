@@ -53,6 +53,12 @@ BUNDLE="${ROOT}/deploy/docker-compose.yml"
 
 # shellcheck source=infra/aws/params.sh
 source "${HERE}/params.sh"
+# What a VALUE has to look like, as opposed to which names exist. Separate file
+# because deploy.sh re-uses it on the instance: the same rules run at the prompt
+# and again before the running stack is touched, from ONE copy rather than two
+# that drift.
+# shellcheck source=infra/aws/validate-params.sh
+source "${HERE}/validate-params.sh"
 
 DRY_RUN="no"
 MODE="write"
@@ -163,6 +169,16 @@ prompt_value() {
                 # method is reviewable.
                 value="$(eval "${generator}")"
                 echo "      generated with: ${generator}  (${#value} characters, not shown)"
+                # Checked like any other value. If a generator ever produces
+                # something the rules reject -- base64 for a DSN-embedded
+                # password, say -- that is a bug in params.sh and it should
+                # surface here rather than in production.
+                if ! validate_param "${name}" "${value}"; then
+                    echo "REFUSING: the generator in params.sh produced a value" >&2
+                    echo "          that fails validation. This is a bug in the" >&2
+                    echo "          generator, not in what you typed." >&2
+                    exit 1
+                fi
                 ;;
             s|S) SKIPPED+=("${name}"); return 1 ;;
             *) ;;
@@ -191,6 +207,13 @@ prompt_value() {
                     echo "      they differ. Again."
                     continue
                 fi
+            fi
+            # Validate at the PROMPT, not at the end. Typing the value again is
+            # cheap here; discovering it after fourteen writes means a rotation,
+            # and discovering it on the instance means a rolled-back deploy.
+            if ! validate_param "${name}" "${value}"; then
+                echo
+                continue
             fi
             break
         done
@@ -234,6 +257,12 @@ for name in "${PARAM_NAMES[@]}"; do
     fi
     # shellcheck disable=SC2059  # the template is ours, from params.sh
     VALUES["${name}"]="$(printf "${PARAM_DERIVED_TEMPLATE[${name}]}" "${VALUES[${source_name}]}")"
+    if ! validate_param "${name}" "${VALUES[${name}]}"; then
+        echo "REFUSING: the DSN built from ${source_name} fails validation." >&2
+        echo "          This is a bug in PARAM_DERIVED_TEMPLATE, not in what" >&2
+        echo "          you typed." >&2
+        exit 1
+    fi
     echo "    ${name}: built from ${source_name} (not shown)"
 done
 
@@ -242,6 +271,21 @@ if [[ "${#VALUES[@]}" -eq 0 ]]; then
     echo "  Nothing to write."
     exit 0
 fi
+
+# ── validate everything once more, as a set, before the first write ─────────
+# The per-prompt check already ran. This is the same rules over the final map,
+# and it exists because the two paths that BYPASS the prompt -- a generated
+# value and a derived DSN -- are the ones whose failure would be a bug rather
+# than a typo, and because nothing should reach AWS without the gate having run
+# over exactly what is about to be sent.
+for name in "${PARAM_NAMES[@]}"; do
+    [[ -z "${VALUES[${name}]:-}" ]] && continue
+    if ! validate_param "${name}" "${VALUES[${name}]}"; then
+        echo >&2
+        echo "REFUSING: nothing was written." >&2
+        exit 1
+    fi
+done
 
 # ── write ───────────────────────────────────────────────────────────────────
 echo
