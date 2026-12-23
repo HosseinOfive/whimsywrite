@@ -30,6 +30,7 @@ AMI_REF="resolve:ssm:${AMI_SSM_PARAM}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 USER_DATA="${HERE}/user-data.sh"
+COMPOSE_SHA_FILE="${HERE}/compose.sha256"
 
 DRY_RUN="no"
 ACCOUNT_ID_ARG=""
@@ -55,7 +56,49 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-[[ -f "${USER_DATA}" ]] || { echo "REFUSING: ${USER_DATA} is missing." >&2; exit 1; }
+for f in "${USER_DATA}" "${COMPOSE_SHA_FILE}"; do
+    [[ -f "${f}" ]] || { echo "REFUSING: ${f} is missing." >&2; exit 1; }
+done
+
+# ── the pinned Compose digest ────────────────────────────────────────────────
+# Read from the committed file and substituted into the user data below, so the
+# instance never fetches a checksum from the same place it fetches the binary.
+# See infra/aws/compose.sha256 for why that distinction is the point.
+#
+# Validated here rather than on the host: a malformed digest would reach the
+# instance as a checksum that can never match, and the boot log would read like
+# a corrupted download instead of a broken pin.
+COMPOSE_EXPECTED_ASSET="docker-compose-linux-x86_64"
+COMPOSE_SHA_LINE="$(grep -v '^[[:space:]]*#' "${COMPOSE_SHA_FILE}" | grep -v '^[[:space:]]*$' || true)"
+# Checked before the line count: a file of nothing but comments yields one EMPTY
+# line, so `wc -l` is 1 and the count check passes. It would then be caught by
+# the hex rule, which reports "does not hold a 64-character hex SHA-256, got:
+# ''" -- true, and a worse description of "the digest is missing entirely" than
+# this one.
+if [[ -z "${COMPOSE_SHA_LINE}" ]]; then
+    echo "REFUSING: ${COMPOSE_SHA_FILE} holds no checksum line at all, only" >&2
+    echo "          comments or blanks. The pinned fallback cannot be verified." >&2
+    exit 1
+fi
+if [[ "$(wc -l <<< "${COMPOSE_SHA_LINE}")" -ne 1 ]]; then
+    echo "REFUSING: ${COMPOSE_SHA_FILE} must hold exactly one checksum line." >&2
+    exit 1
+fi
+COMPOSE_SHA256="$(awk '{print $1}' <<< "${COMPOSE_SHA_LINE}")"
+COMPOSE_SHA_ASSET="$(awk '{print $2}' <<< "${COMPOSE_SHA_LINE}")"
+if [[ ! "${COMPOSE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "REFUSING: ${COMPOSE_SHA_FILE} does not hold a 64-character hex SHA-256." >&2
+    echo "          got: '${COMPOSE_SHA256}'" >&2
+    exit 1
+fi
+if [[ "${COMPOSE_SHA_ASSET}" != "${COMPOSE_EXPECTED_ASSET}" ]]; then
+    echo "REFUSING: ${COMPOSE_SHA_FILE} names asset '${COMPOSE_SHA_ASSET}', expected" >&2
+    echo "          '${COMPOSE_EXPECTED_ASSET}'. A digest for the arm64 or macOS" >&2
+    echo "          asset would be perfectly valid and would never match on this" >&2
+    echo "          x86_64 host." >&2
+    exit 1
+fi
+COMPOSE_PINNED_VERSION="$(grep -oE '^#[[:space:]]*version:[[:space:]]*v[0-9.]+' "${COMPOSE_SHA_FILE}" | grep -oE 'v[0-9.]+' || echo "<unstated>")"
 
 # ── the gate, before any AWS call ────────────────────────────────────────────
 # User data is readable by anything that can reach the metadata service and is
@@ -63,12 +106,23 @@ done
 # reaches it cannot be withdrawn by editing the file afterwards: the instance
 # would have to be replaced. So the check is here, before the launch, rather
 # than in a review comment.
+# The render lives in a private temp directory, never back in the repository.
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+chmod 700 "${WORK}"
+RENDERED_USER_DATA="${WORK}/user-data.sh"
+sed "s|__COMPOSE_SHA256__|${COMPOSE_SHA256}|g" "${USER_DATA}" > "${RENDERED_USER_DATA}"
+if grep -q '__COMPOSE_SHA256__' "${RENDERED_USER_DATA}"; then
+    echo "REFUSING: the Compose checksum placeholder survived substitution." >&2
+    exit 1
+fi
+
 echo
 echo "  checking the user data before any AWS call:"
 BAD=()
 while IFS= read -r pattern; do
     [[ -z "${pattern}" ]] && continue
-    if grep -niE "${pattern}" "${USER_DATA}" > /dev/null; then
+    if grep -niE "${pattern}" "${RENDERED_USER_DATA}" > /dev/null; then
         BAD+=("${pattern}")
     fi
 done <<'PATTERNS'
@@ -86,14 +140,15 @@ if [[ "${#BAD[@]}" -gt 0 ]]; then
     echo "          whole life. Replace the instance if this has already run." >&2
     exit 1
 fi
-echo "    no credential pattern found in $(basename "${USER_DATA}")"
+echo "    no credential pattern found in $(basename "${USER_DATA}") (rendered)"
 
-if ! bash -n "${USER_DATA}"; then
+if ! bash -n "${RENDERED_USER_DATA}"; then
     echo "REFUSING: ${USER_DATA} is not valid bash. cloud-init would run it" >&2
     echo "          anyway and fail partway, leaving a half-configured host." >&2
     exit 1
 fi
 echo "    parses as bash"
+echo "    Compose fallback pinned to ${COMPOSE_PINNED_VERSION}, sha256 ${COMPOSE_SHA256:0:16}..."
 
 ACCOUNT_ID="${ACCOUNT_ID_ARG}"
 if [[ -z "${ACCOUNT_ID}" ]]; then
@@ -127,6 +182,8 @@ echo "             ^ resolved by EC2 at launch, never a hard-coded id"
 echo "  root vol   ${VOLUME_GB} GB gp3, ENCRYPTED, delete-on-termination"
 echo "  metadata   IMDSv2 required, hop limit 1"
 echo "  credits    standard  (NOT unlimited)"
+echo "  compose    package first; fallback pinned to ${COMPOSE_PINNED_VERSION},"
+echo "             verified against infra/aws/compose.sha256 (committed, reviewed)"
 echo "  ingress    80 and 443 only, IPv4 and IPv6. NO port 22."
 echo "  alarms     StatusCheckFailed_System -> EC2 recover + SNS"
 echo "             CPUCreditBalance low     -> SNS"
@@ -237,7 +294,7 @@ if [[ "${DRY_RUN}" == "yes" ]]; then
         --tag-specifications \
             "ResourceType=instance,Tags=[{Key=Project,Value=${PROJECT_TAG}},{Key=Name,Value=${INSTANCE_NAME}}]" \
             "ResourceType=volume,Tags=[{Key=Project,Value=${PROJECT_TAG}},{Key=Name,Value=${INSTANCE_NAME}}]" \
-        --user-data "file://${USER_DATA}" \
+        --user-data "file://<rendered>/user-data.sh" \
         --region "${REGION}"
     echo "      # NO --key-name: there is no SSH key, because there is no port 22."
     INSTANCE_ID="<INSTANCE_ID>"
@@ -272,7 +329,7 @@ else
             --tag-specifications \
                 "ResourceType=instance,Tags=[{Key=Project,Value=${PROJECT_TAG}},{Key=Name,Value=${INSTANCE_NAME}}]" \
                 "ResourceType=volume,Tags=[{Key=Project,Value=${PROJECT_TAG}},{Key=Name,Value=${INSTANCE_NAME}}]" \
-            --user-data "file://${USER_DATA}" \
+            --user-data "file://${RENDERED_USER_DATA}" \
             --region "${REGION}" \
             --query 'Instances[0].InstanceId' --output text)"
         echo "     launched ${INSTANCE_ID}"

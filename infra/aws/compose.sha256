@@ -1,0 +1,45 @@
+# Docker Compose CLI plugin, pinned for the user-data fallback path.
+#
+#   version:  v5.8.1   (released 2026-11-27)
+#   asset:    docker-compose-linux-x86_64
+#   source:   https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64
+#
+# WHERE THIS HASH CAME FROM, and why it is in the repository rather than fetched
+# at install time. The binary was downloaded on 2026-12-23 and the digest below
+# was computed from the received bytes with `sha256sum`, then cross-checked
+# against docker/compose's own published `docker-compose-linux-x86_64.sha256`
+# for the same release. Both agreed:
+#
+#   computed here  cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+#   published      cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+#
+# The downloaded file was additionally confirmed to be what it claims:
+#   ELF 64-bit LSB executable, x86-64, statically linked, Go
+#   `docker-compose version` -> Docker Compose version v5.8.1
+#
+# THE POINT IS *WHEN* AND *BY WHOM* IT WAS VERIFIED, NOT THAT A HASH EXISTS.
+# Fetching the published `.sha256` at install time verifies nothing an attacker
+# could not also arrange: it sits in the same release, served by the same host,
+# so whoever can replace the binary can replace the checksum beside it. That
+# checks transport integrity only. A hash COMMITTED HERE was verified once, by a
+# human reading a diff, and every later install is compared against that review.
+# It is exactly the discipline one layer out, where every `FROM` carries
+# `@sha256:` and our own images are tagged by commit SHA: what runs is what was
+# reviewed.
+#
+# Consequence to accept, not to paper over: a pin with nothing proposing the
+# bump stops receiving upstream fixes silently (SECURITY.md makes this argument
+# about base images). Dependabot does NOT watch this file -- it has no ecosystem
+# for "a checksum in a text file". Two things make that tolerable. This is the
+# FALLBACK: the primary path is Amazon's signed `docker-compose-plugin` package,
+# which does get updates, and `.user-data-status` records which path a host
+# actually took, so "are we on the pinned binary" is a question with an answer.
+# And `docker compose` is a client that talks to the local daemon over a unix
+# socket; it parses a compose file this repository wrote and is not exposed to
+# the network. Bumping it is: download, verify both ways, replace the digest
+# below, commit.
+#
+# Format is `sha256sum -c` input, so the line below must stay exactly
+# "<64 hex>  <filename>" with TWO spaces. user-data.sh names the downloaded file
+# to match.
+cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359  docker-compose-linux-x86_64

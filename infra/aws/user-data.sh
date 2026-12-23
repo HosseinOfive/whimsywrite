@@ -28,6 +28,17 @@ echo "=== sf2 user-data starting: $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
 
 DOCKER_PKG="docker"
 COMPOSE_PKG="docker-compose-plugin"
+# The pinned fallback. The digest lives in infra/aws/compose.sha256, which
+# ec2.sh substitutes into this script at launch -- see __COMPOSE_SHA256__ below.
+COMPOSE_VERSION="v5.8.1"
+COMPOSE_ASSET="docker-compose-linux-x86_64"
+COMPOSE_URL="https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/${COMPOSE_ASSET}"
+COMPOSE_SHA256="__COMPOSE_SHA256__"
+# /usr/local/lib, not /usr/lib: the distribution's package owns /usr/lib and a
+# file we put there would be replaced or orphaned by a later dnf transaction.
+# Docker's CLI searches both, and /usr/local is where locally installed software
+# belongs under the FHS.
+COMPOSE_PLUGIN_DIR="/usr/local/lib/docker/cli-plugins"
 SF2_ROOT="/opt/sf2"
 SWAPFILE="/swapfile"
 SWAP_SIZE_MB=2048
@@ -38,39 +49,91 @@ echo "--- installing ${DOCKER_PKG} ---"
 dnf install -y "${DOCKER_PKG}"
 
 # ── 2. the Compose plugin ────────────────────────────────────────────────────
-# PACKAGE FIRST, AND NO SILENT FALLBACK. Published guidance disagrees about
-# whether `docker-compose-plugin` is in Amazon Linux 2023's own repositories --
-# several walkthroughs install it with a plain dnf command, and at least one
-# recent one states it lives only in Docker's CE repo. That cannot be settled
-# from a laptop, so this script TRIES the package and then VERIFIES, rather than
-# assuming either way.
+# TWO PATHS, BOTH DETERMINISTIC, AND THE HOST RECORDS WHICH IT TOOK.
 #
-# If the package is unavailable, it REFUSES rather than downloading a binary
-# from a GitHub release. Two alternatives were considered and both are a worse
-# default for this host:
+# Published guidance disagrees about whether `docker-compose-plugin` is in
+# Amazon Linux 2023's own repositories: several walkthroughs install it with a
+# plain dnf command, and at least one recent source says it lives only in
+# Docker's CE repo. That cannot be settled from a laptop, so this script tries
+# the package and then VERIFIES, rather than assuming either way.
 #
-#   * the release binary + its published .sha256. The checksum comes from the
-#     same release as the binary, so anyone able to replace one can replace the
-#     other: it verifies transport integrity, not provenance. This project pins
-#     every base image by digest and tags every image by commit SHA precisely so
-#     that what runs is what was reviewed; curling an unsigned binary onto the
-#     production host would be the one place that discipline lapsed.
-#   * Docker's own CE repo, which IS gpg-signed and would be a legitimate
-#     second source. It is not the default because adding it to AL2023 can
-#     shadow Amazon's `docker` package, and choosing between two Docker
-#     distributions on a host is a decision for a human, not a side effect of a
-#     boot script.
+#   PATH A  the distribution package. Preferred, because it is signed by
+#           Amazon's repository and keeps receiving updates through dnf.
+#   PATH B  a PINNED release binary, checked against a SHA-256 committed in
+#           this repository (infra/aws/compose.sha256).
 #
-# Refusing is safe because the failure is loud and the host is reachable: the
-# marker file below names the problem, and SSM Session Manager works without
-# Compose. A deploy would fail anyway with no Compose, so this fails earlier and
-# says why.
+# PATH B DOES NOT FETCH THE `.sha256` PUBLISHED BESIDE THE BINARY, and that is
+# the whole point rather than a detail. That file sits in the same release,
+# served by the same host: whoever can replace the binary can replace the
+# checksum next to it, so comparing them verifies transport integrity and
+# nothing about provenance. The committed digest was verified ONCE, by a human
+# reading a diff, and every install since is compared against that review --
+# exactly the discipline one layer out, where every `FROM` carries `@sha256:`
+# and our own images are tagged by commit SHA. What runs is what was reviewed.
+#
+# A MISMATCH REFUSES. It is not retried, not re-downloaded, and not worked
+# around: the two explanations are a corrupted transfer and a substituted
+# binary, and this script cannot tell them apart. The second would be a
+# container runtime plugin running as root on the host that holds the
+# production database, so the only safe response is to stop and say so.
 echo
-echo "--- installing ${COMPOSE_PKG} ---"
-if dnf install -y "${COMPOSE_PKG}"; then
-    echo "installed from the distribution repositories"
+echo "--- Compose plugin ---"
+COMPOSE_PATH_TAKEN="none"
+
+if dnf install -y "${COMPOSE_PKG}" && docker compose version > /dev/null 2>&1; then
+    COMPOSE_PATH_TAKEN="package (${COMPOSE_PKG}, signed by the distribution repo)"
+    echo "PATH A: installed from the distribution repositories"
 else
-    echo "NOTE: ${COMPOSE_PKG} is not available from the configured repositories."
+    echo "PATH A unavailable: ${COMPOSE_PKG} did not install, or installed without"
+    echo "        a working \`docker compose\`. Falling back to the pinned release."
+
+    # A placeholder that never got substituted would mean comparing against the
+    # literal string, which `sha256sum -c` rejects -- but it would reject it as
+    # a malformed checksum line, and the log would read like a corrupted
+    # download rather than a broken build step. Caught by name instead.
+    case "${COMPOSE_SHA256}" in
+        *__COMPOSE_SHA256__*|"")
+            echo "REFUSING: the pinned checksum was not substituted into this script."
+            echo "          ec2.sh renders it from infra/aws/compose.sha256; a host"
+            echo "          booted from an unrendered template cannot verify anything."
+            COMPOSE_PATH_TAKEN="FAILED: checksum placeholder not substituted"
+            ;;
+        *)
+            # Its own empty directory, and the download is never executed before
+            # it is verified.
+            COMPOSE_TMP="$(mktemp -d)"
+            echo "PATH B: ${COMPOSE_VERSION} from ${COMPOSE_URL}"
+            if ! curl -fsSL --retry 3 --retry-delay 2 --max-time 300 \
+                    -o "${COMPOSE_TMP}/${COMPOSE_ASSET}" "${COMPOSE_URL}"; then
+                echo "REFUSING: the download failed."
+                COMPOSE_PATH_TAKEN="FAILED: download of ${COMPOSE_VERSION} failed"
+            else
+                printf '%s  %s\n' "${COMPOSE_SHA256}" "${COMPOSE_ASSET}" \
+                    > "${COMPOSE_TMP}/expected.sha256"
+                echo "  expected: ${COMPOSE_SHA256}"
+                echo "  actual:   $(sha256sum "${COMPOSE_TMP}/${COMPOSE_ASSET}" | cut -d" " -f1)"
+                if ( cd "${COMPOSE_TMP}" && sha256sum -c expected.sha256 ); then
+                    install -d -m 0755 "${COMPOSE_PLUGIN_DIR}"
+                    # install(1) rather than cp + chmod: it sets the mode as it
+                    # writes, so there is no instant where a root-owned
+                    # executable on the plugin path is group- or world-writable.
+                    install -m 0755 "${COMPOSE_TMP}/${COMPOSE_ASSET}" \
+                        "${COMPOSE_PLUGIN_DIR}/docker-compose"
+                    COMPOSE_PATH_TAKEN="pinned binary ${COMPOSE_VERSION} (sha256 ${COMPOSE_SHA256:0:12}..., verified against infra/aws/compose.sha256)"
+                    echo "  verified and installed to ${COMPOSE_PLUGIN_DIR}/docker-compose"
+                else
+                    echo "REFUSING: the downloaded Compose binary does not match the"
+                    echo "          checksum committed in infra/aws/compose.sha256."
+                    echo "          Not retried and not installed: the explanations are a"
+                    echo "          corrupted transfer or a substituted binary, this host"
+                    echo "          cannot tell them apart, and the second would be a root"
+                    echo "          plugin on the machine holding the production database."
+                    COMPOSE_PATH_TAKEN="FAILED: checksum mismatch for ${COMPOSE_VERSION}"
+                fi
+            fi
+            rm -rf "${COMPOSE_TMP}"
+            ;;
+    esac
 fi
 
 # ── 3. swap ──────────────────────────────────────────────────────────────────
@@ -150,7 +213,14 @@ echo "--- verification ---"
 FAILED=()
 
 docker --version || FAILED+=("docker is not installed or not on PATH")
-docker compose version || FAILED+=("the Compose plugin is missing: '${COMPOSE_PKG}' did not install, so no deploy can run")
+docker compose version || FAILED+=("the Compose plugin is missing (${COMPOSE_PATH_TAKEN}), so no deploy can run")
+# An `if` rather than `[[ ... ]] && FAILED+=(...)`. The && form is SAFE here --
+# under `set -e` the failing left side of an && list is exempt, which was
+# checked rather than assumed -- but a reader has to know that rule to see it,
+# and the whole value of this block is being obviously right.
+if [[ "${COMPOSE_PATH_TAKEN}" == FAILED:* ]]; then
+    FAILED+=("Compose install: ${COMPOSE_PATH_TAKEN}")
+fi
 [[ -d "${SF2_ROOT}/releases" ]] || FAILED+=("${SF2_ROOT}/releases was not created")
 swapon --show=NAME --noheadings | grep -qx "${SWAPFILE}" || FAILED+=("swap is not active")
 systemctl is-active --quiet docker || FAILED+=("the docker service is not active")
@@ -158,6 +228,7 @@ systemctl is-active --quiet docker || FAILED+=("the docker service is not active
 if [[ "${#FAILED[@]}" -gt 0 ]]; then
     {
         echo "FAILED $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "compose-install: ${COMPOSE_PATH_TAKEN}"
         printf '%s\n' "${FAILED[@]}"
     } > "${SF2_ROOT}/.user-data-status"
     echo
@@ -176,8 +247,14 @@ if [[ "${#FAILED[@]}" -gt 0 ]]; then
     exit 1
 fi
 
+# WHICH PATH WAS TAKEN IS RECORDED, not just whether Compose works. Without it,
+# "are we running the pinned binary or the distribution package" is a question
+# nobody can answer after the fact -- and it is the question that decides whether
+# this host is receiving Compose updates through dnf or is frozen at a digest
+# that only a commit can move.
 {
     echo "OK $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "compose-install: ${COMPOSE_PATH_TAKEN}"
     docker --version
     docker compose version
 } > "${SF2_ROOT}/.user-data-status"

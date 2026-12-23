@@ -417,18 +417,55 @@ host, and an edit does not reach a host that already booted. `deploy.sh` runs on
 every release, so commit 4 installs the backup script and its systemd units from
 there, idempotently — a broken timer is then fixed by redeploying.
 
-**The Compose plugin is installed from the package and then verified, with no
-silent fallback.** Published guidance disagrees about whether
-`docker-compose-plugin` is in AL2023's own repositories, and that cannot be
-settled from a laptop. If it is absent the boot **refuses** rather than curling a
-binary from a GitHub release: the release's own `.sha256` sits beside the binary,
-so it verifies transport integrity and not provenance, and this project pins
-every base image by digest precisely so that what runs is what was reviewed.
-Docker's CE repo *is* signed and is the legitimate second source — but adding it
-to AL2023 can shadow Amazon's `docker` package, and choosing between two Docker
-distributions is a decision for a human, not a side effect of a boot script. The
-refusal is safe because SSM works without Compose and a deploy could not have
-run anyway.
+**The Compose plugin has two deterministic paths, and the host records which it
+took.** Published guidance disagrees about whether `docker-compose-plugin` is in
+AL2023's own repositories, and that cannot be settled from a laptop — so the
+script tries, then *verifies*.
+
+| | | |
+|---|---|---|
+| **A** | the distribution package | preferred: signed by Amazon's repo, keeps receiving dnf updates |
+| **B** | pinned release binary, `v5.8.1` | checked against `infra/aws/compose.sha256`, installed to `/usr/local/lib/docker/cli-plugins/docker-compose` |
+
+**Path B does not fetch the `.sha256` published beside the binary**, and that is
+the point rather than a detail. That file sits in the same release, served by the
+same host: whoever can replace the binary can replace the checksum next to it,
+so comparing them verifies *transport integrity* and nothing about provenance.
+The committed digest was verified once, by a human reading a diff, and every
+install since is compared against that review — the same discipline as
+`FROM …@sha256:` one layer out. What runs is what was reviewed.
+
+The digest's provenance is recorded in `compose.sha256` itself: downloaded on
+2026-12-23, hashed locally with `sha256sum`, cross-checked against docker/compose's
+published checksum for the same release (both
+`cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359`), and the file
+confirmed to be a static x86-64 Go ELF reporting `Docker Compose version v5.8.1`.
+
+**A mismatch refuses** — not retried, not re-downloaded, not worked around. The
+two explanations are a corrupted transfer and a substituted binary, the host
+cannot tell them apart, and the second would be a root-level container plugin on
+the machine holding the production database. `ec2.sh` substitutes the digest at
+launch and validates its shape first (64 lowercase hex, the x86_64 asset name,
+exactly one line), because a malformed pin would otherwise reach the instance as
+a checksum that can never match and read like a corrupted download.
+
+`/opt/sf2/.user-data-status` records `compose-install:` either way. Without it,
+"is this host getting Compose updates through dnf, or frozen at a digest only a
+commit can move" is a question with no answer after the fact.
+
+Not chosen: Docker's CE repo, which *is* signed and would be a legitimate second
+source — but adding it to AL2023 can shadow Amazon's `docker` package, and
+choosing between two Docker distributions is a decision for a human rather than
+a side effect of a boot script.
+
+**Dependabot does not watch `compose.sha256`** — there is no ecosystem for "a
+checksum in a text file", and `SECURITY.md` argues that a pin with nothing
+proposing the bump stops receiving fixes silently. Tolerable here because this is
+the *fallback* (the primary path does get updates), because the status file makes
+the actual state visible, and because `docker compose` is a client talking to the
+local daemon over a unix socket, parsing a file this repository wrote, with no
+network exposure. Bumping it is: download, verify both ways, replace the digest,
+commit.
 
 Swap notes: `chmod 600` happens **before** `mkswap`, because swap holds whatever
 was in memory including decrypted secrets, and `mkswap` only *warns* about loose
