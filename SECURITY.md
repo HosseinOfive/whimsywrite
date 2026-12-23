@@ -10,6 +10,18 @@ larger of the two blind spots.
 
 **Last reconciled:** 2026-12-23, against the images built from commit
 `1de89bae` (CI green). Every residual finding below is listed with its evidence.
+**No image input has changed since** — no `Dockerfile`, no `requirements.txt`, no
+`package-lock.json` — so the rows below still describe what the live release
+`69d30e8` is running. Verify that claim rather than trusting it:
+
+```fish
+git log --oneline 1de89ba..HEAD --name-only -- '**/Dockerfile*' \
+    '**/requirements.txt' web/package-lock.json      # empty = nothing to re-scan
+```
+
+**This file lists what is true now, not a history.** caddy, grafana and web have
+no rows because they report nothing; if they start reporting again, they get rows
+back. A row whose finding stops appearing is deleted, not struck through.
 
 ## How to reproduce the data
 
@@ -168,9 +180,57 @@ reachability plus the absence of an available fix. The moment Debian publishes a
 build with no change to this repository — so the rows should be re-read after
 every deploy and deleted once they stop appearing.
 
+## The container boundary, proved rather than scanned
+
+Every row above is argued partly on **reachability** — "nothing invokes Perl",
+"Prometheus never spawns a shell" — and reachability is exactly what a scanner
+cannot see. One reachability claim is load-bearing enough to be measured instead
+of argued: **a container on this host cannot reach the instance role.**
+
+It matters because that role can read every SecureString under `/sf2/prod`, pull
+from ECR and write backups. Without the containment, a remote-code-execution bug
+in the gateway, in an agent, or in any dependency of either, would turn the blast
+radius of a web bug into the blast radius of the AWS account — and no CVE row
+would mention it.
+
+Two launch settings do the work: `HttpTokens=required` refuses IMDSv1's plain
+GET, so a server-side request forgery that can only make a GET gets nothing; and
+`HttpPutResponseHopLimit=1` gives the token response a TTL of one hop, which a
+container's packets spend crossing the Docker bridge.
+
+**Measured on the production host, 2026-12-23**, with
+`sudo /opt/sf2/bin/imds-proof.sh`:
+
+| | result |
+|---|---|
+| host: IMDSv2 `PUT` for a token, then read the role | **OK** — `sf2-instance` |
+| host: token-less IMDSv1 `GET` | **HTTP 401** (`HttpTokens=required`) |
+| inside the running `api` container: token `PUT` | **`ERR_TimeoutError`** — dropped at the hop limit |
+| inside the running `api` container: IMDSv1 `GET` | **`HTTP_401`** |
+
+The two container results are produced by *different* settings and the script
+distinguishes them on purpose: `ERR_` means the response never arrived,
+`HTTP_401` means it was refused. Collapsing them would let a host with
+`HttpPutResponseHopLimit=2` look contained.
+
+The proof prints only the **size** of any credential it fetches. An access key id
+in output that SSM stores — readable by anyone holding
+`ssm:GetCommandInvocation` — would be the exact leak the script exists to rule
+out.
+
+**A proof that can pass because a tool is absent is not a proof.** This one has
+already failed that way once: step 3 ran `curl` inside the api image, which has
+no curl, so curl exited 127, `|| echo 000` substituted the value the test was
+looking for, and it printed PASS — identically to how it would print PASS on a
+host with the hop limit set to 2. `infra/deploy/check_imds_proof.sh` now stubs
+`curl` and `docker` and drives the script through six scenarios, asserting that a
+missing interpreter, a stopped container and a silent probe are all **failures**.
+It runs in CI, needs no AWS and no stack, and the pre-change script is kept as a
+proven mutant.
+
 ## What the scanner does not tell us
 
-Two gaps, both of which matter more than any individual row above.
+Three gaps, all of which matter more than any individual row above.
 
 **ECR basic scanning has no fixed-in data.** The repositories are configured
 with `scanOnPush=true`, which is **basic** scanning. Its findings carry the CVE,
@@ -192,6 +252,16 @@ is not a clean application.** Adding `pip-audit` / `npm audit` (or `osv-scanner`
 which covers both ecosystems in one pass) is on the backlog in `CLAUDE.md`,
 along with the note that the *gate* is a separate decision from the *report*.
 
+**The configuration gap.** A scanner reads an image; it never sees how the image
+is *run*. Nothing in any report above would change if the gateway ran as root, if
+Grafana published a port, if the metadata hop limit were 2, or if the tool
+servers sat on the `monitoring` network with an anonymous-Viewer Grafana. Those
+are the controls this deployment actually rests on, and each has its own
+assertion instead: `check_deploy_compose.py`'s 14 rules on the rendered compose
+file, `check_iam_policies.py` on every inline policy, and the IMDS proof above.
+**A clean scan says the packages are current. It says nothing about whether the
+system is contained.**
+
 ## Keeping this current
 
 After each deploy, re-run the detail commands for the two families that still
@@ -204,10 +274,9 @@ report, and reconcile:
 ```
 
 Delete any row whose finding no longer appears, add any new one with its
-evidence and reachability argument, and update *Last reconciled*. **This file
-should list what is true now, not a history.** caddy, grafana and web are not
-listed above because they report nothing; if they start reporting again, they get
-rows back.
+evidence and reachability argument, and update *Last reconciled* — including the
+"no image input has changed since" claim at the top, which is a `git log` away
+from being checked and is worthless if it is stale.
 
 For a Debian row, the evidence is `apt-cache policy <pkg>` inside the built
 image after a fresh `apt-get update` — installed versus candidate. If a candidate
