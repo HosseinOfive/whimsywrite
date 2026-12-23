@@ -48,6 +48,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TRUST_TEMPLATE="${HERE}/gha-trust-policy.json"
 PUSH_TEMPLATE="${HERE}/gha-ecr-push-policy.json"
 CHECKER="${HERE}/check_trust_policy.py"
+SUBJECT_LIB="${HERE}/github-subject.sh"
+
+# The subject derivation is shared with step 4's deploy role, which matches
+# `environment:production` on the same repository. One function, so the two
+# roles cannot drift into naming different repositories.
+# shellcheck source=infra/aws/github-subject.sh
+source "${SUBJECT_LIB}"
 
 DRY_RUN="no"
 ACCOUNT_ID_ARG=""
@@ -67,26 +74,25 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-for f in "${TRUST_TEMPLATE}" "${PUSH_TEMPLATE}" "${CHECKER}"; do
+for f in "${TRUST_TEMPLATE}" "${PUSH_TEMPLATE}" "${CHECKER}" "${SUBJECT_LIB}"; do
     [[ -f "${f}" ]] || { echo "REFUSING: ${f} is missing." >&2; exit 1; }
 done
 
 # ── who, and which repository ────────────────────────────────────────────────
-# The owner/repo comes from the git remote rather than from an argument: the
-# trust policy names it, and a typo there produces a role that silently trusts
-# a repository someone else may one day own.
-REMOTE="$(git -C "${HERE}" remote get-url origin 2>/dev/null || true)"
-if [[ -z "${REMOTE}" ]]; then
-    echo "REFUSING: no 'origin' remote; the trust policy needs the owner/repo." >&2
+# Owner and repo from the git remote; both numeric ids from the GitHub API.
+#
+# This call reaches GitHub and IS executed, dry run included -- it has to be,
+# because the subject it produces is the whole point of the dry run, and there
+# is no name-only form to print instead. It is read-only, it is not AWS, and
+# the dry-run contract ("no AWS command runs") is unaffected. It is announced
+# below so a reviewer is never left guessing which lines already happened.
+echo
+echo "  reading the repository's numeric ids:"
+echo "      gh api repos/<owner>/<repo> --jq '\"\(.owner.id) \(.id)\"'   # GitHub, read-only, RUNS"
+if ! gh_identity; then
     exit 1
 fi
-SLUG="$(sed -E 's#^(git@|ssh://git@|https://)github\.com[:/]##; s#\.git$##' <<<"${REMOTE}")"
-if [[ ! "${SLUG}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
-    echo "REFUSING: could not read owner/repo from remote ${REMOTE} (got '${SLUG}')." >&2
-    exit 1
-fi
-GITHUB_OWNER="${SLUG%%/*}"
-GITHUB_REPO="${SLUG##*/}"
+GITHUB_SUBJECT="$(gh_subject "ref:refs/heads/${DEPLOY_BRANCH}")"
 
 # --dry-run runs NOTHING, including this. `sts get-caller-identity` is read-only
 # and harmless, but "prints every AWS command without running it" has to mean
@@ -111,8 +117,14 @@ echo
 echo "  account     ${ACCOUNT_ID}"
 echo "  region      ${REGION}"
 echo "  repository  ${GITHUB_OWNER}/${GITHUB_REPO}"
+echo "  owner id    ${GITHUB_OWNER_ID}   (from the GitHub API; permanent, survives a rename)"
+echo "  repo id     ${GITHUB_REPO_ID}   (likewise)"
 echo "  branch      ${DEPLOY_BRANCH}  (the ONLY ref this role will trust)"
 echo "  role        ${ROLE_NAME}"
+echo
+echo "  subject     ${GITHUB_SUBJECT}"
+echo "              ^ the ID-qualified form GitHub actually presents. The first"
+echo "                run failed because the policy asked for the name-only one."
 [[ "${DRY_RUN}" == "yes" ]] && echo "  MODE        dry run -- nothing below is executed"
 echo
 
@@ -124,7 +136,13 @@ trap 'rm -rf "${WORK}"' EXIT
 chmod 700 "${WORK}"
 
 render() {
+    # The _ID_ substitutions come FIRST. __GITHUB_OWNER__ is a prefix of
+    # __GITHUB_OWNER_ID__, so replacing the short one first would turn
+    # `__GITHUB_OWNER_ID__` into `HosseinOfive_ID__` and the policy would be
+    # quietly wrong in a way only CloudTrail could explain.
     sed -e "s|__AWS_ACCOUNT_ID__|${ACCOUNT_ID}|g" \
+        -e "s|__GITHUB_OWNER_ID__|${GITHUB_OWNER_ID}|g" \
+        -e "s|__GITHUB_REPO_ID__|${GITHUB_REPO_ID}|g" \
         -e "s|__GITHUB_OWNER__|${GITHUB_OWNER}|g" \
         -e "s|__GITHUB_REPO__|${GITHUB_REPO}|g" \
         "$1" > "$2"
@@ -140,9 +158,15 @@ done
 # The gate. Checked on the RENDERED document, because that is what AWS receives
 # -- a template that passes and a render that does not would be the worst of
 # both. Also checked on the template by CI, so a widening edit never lands.
+# --expect-sub turns a shape check into an identity check: the rendered subject
+# must equal the one derived from the live API, character for character. A
+# well-formed id that is simply WRONG fails exactly like a malformed one --
+# except that without this it would fail at the credential exchange, in CI, a
+# day later, with "Not authorized" and no mention of which claim mismatched.
 echo "  checking the rendered trust policy before sending it to AWS:"
-if ! python3 -I "${CHECKER}" "${WORK}/trust.json"; then
-    echo "REFUSING: the rendered trust policy is wider than one branch." >&2
+if ! python3 -I "${CHECKER}" --expect-sub "${GITHUB_SUBJECT}" "${WORK}/trust.json"; then
+    echo "REFUSING: the rendered trust policy is wider than one branch, or does" >&2
+    echo "          not name the subject GitHub presents." >&2
     exit 1
 fi
 echo

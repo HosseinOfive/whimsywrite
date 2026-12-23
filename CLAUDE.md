@@ -21,13 +21,90 @@ Why split at all, rather than put the deployment on `main`? Two reasons, and the
 second is the one that matters. First, a reader of `main` sees the system, not
 the plumbing of one particular host. Second, **production triggers on branch
 identity**: the workflow runs only on `deploy/aws-ec2`, and the AWS OIDC trust
-policy will only issue credentials for `repo:HosseinOfive/sf2_prototype:ref:refs/heads/deploy/aws-ec2`
+policy will only issue credentials for
+
+```
+repo:HosseinOfive@187822889/whimsywrite@1249674816:ref:refs/heads/deploy/aws-ec2
+```
+
 — `StringEquals`, not `StringLike`, no wildcard, and explicitly not `main`. A
 push to `main` cannot build an image, cannot reach ECR, and cannot deploy, even
 by `workflow_dispatch`. That is a security property, and it only exists because
 the branch is the boundary.
 
 Hossein pushes `deploy/aws-ec2` himself.
+
+### The subject claim is ID-qualified, and CloudTrail is how you find out
+
+The first real workflow run failed at the credential exchange with
+`Not authorized to perform sts:AssumeRoleWithWebIdentity`, while `verify` and
+`e2e` passed. The error names no claim and no value, so there is nothing in the
+GitHub logs to debug: the token is minted by GitHub, rejected by AWS, and the
+only party that saw both is AWS.
+
+**CloudTrail logs the `sub` GitHub actually presented.** Failed
+`AssumeRoleWithWebIdentity` calls appear in the management event history even
+though no credentials were issued, and the request parameters carry the
+subject. That is the whole diagnosis:
+
+```fish
+aws cloudtrail lookup-events \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity \
+  --start-time (date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ) \
+  --region us-east-1 \
+  --query 'Events[].CloudTrailEvent' --output text \
+  | jq -r 'fromjson? // empty
+           | {when: .eventTime, error: .errorMessage,
+              type: .userIdentity.type, sub: .userIdentity.userName,
+              role: .requestParameters.roleArn}'
+```
+
+For a web-identity call CloudTrail records `userIdentity.type:
+"WebIdentityUser"` and puts **the subject claim in `userIdentity.userName`**.
+Print the whole `userIdentity` if a field has moved; the point is that the event
+is recorded even though no credentials were issued, and it names the claim.
+
+It showed:
+
+```
+repo:HosseinOfive@187822889/whimsywrite@1249674816:ref:refs/heads/deploy/aws-ec2
+```
+
+not the `repo:<owner>/<repo>:ref:...` the policy required. **GitHub qualifies
+both halves with their numeric database ids**, and the ID-qualified form is
+strictly better to pin: a login or a repository name can be renamed, and the old
+name can then be registered by somebody else — who would inherit a trust policy
+that still names it. An id is permanent and cannot be re-registered. So this was
+not a workaround; it is the identifier the policy should have matched from the
+start.
+
+Consequences, all of which later steps must respect:
+
+- **`infra/aws/github-subject.sh` is the single derivation.** `gh_identity`
+  reads owner and repo from the git remote and both ids from
+  `gh api repos/<owner>/<repo>`; `gh_subject <suffix>` builds
+  `repo:<owner>@<id>/<repo>@<id>:<suffix>`. Step 3's push role passes
+  `ref:refs/heads/deploy/aws-ec2`; **step 4's deploy role passes
+  `environment:production`**. One function, because two scripts deriving the
+  prefix separately would drift the first time one was edited — producing a role
+  that trusts nothing, which fails closed but costs another CloudTrail query.
+- **There is no fallback to the name-only form.** If `gh` is missing,
+  unauthenticated, or the API call fails, the script refuses. A fallback would
+  emit a subject that cannot match, and the symptom would be the same opaque
+  "Not authorized", a day later, in CI.
+- **`check_trust_policy.py` has two modes.** On the committed *template* (what CI
+  checks) the ids may be the two placeholder tokens and only the shape is
+  asserted. On the *rendered* document (what `github-oidc.sh` checks moments
+  before AWS receives it) the ids must be digits, and `--expect-sub` asserts the
+  whole subject equals the one just derived from the live API. The distinction
+  matters: **shape alone cannot catch an id that is well-formed and wrong** —
+  `@9999999999` passes every shape rule — so only the apply-time check with
+  `--expect-sub` catches that, and only because it has the API to compare
+  against.
+- In `render()`, **the `_ID_` substitutions must come first**: `__GITHUB_OWNER__`
+  is a prefix of `__GITHUB_OWNER_ID__`, so the short one first turns
+  `__GITHUB_OWNER_ID__` into `HosseinOfive_ID__` — wrong in a way only
+  CloudTrail could explain.
 
 ## Working agreement
 

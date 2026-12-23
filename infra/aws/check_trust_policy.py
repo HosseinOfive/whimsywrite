@@ -24,6 +24,32 @@ instance will then run as root-equivalent inside the stack. A policy nobody
 has watched REFUSE a wildcard is a policy nobody has tested, so this script is
 run on the real document by github-oidc.sh before it is ever sent to AWS, and
 again by CI on every push.
+
+THE SUBJECT IS ID-QUALIFIED, and that is not cosmetic. The first real workflow
+run failed at the credential exchange, and CloudTrail showed the `sub` GitHub
+had actually presented:
+
+    repo:HosseinOfive@187822889/whimsywrite@1249674816:ref:refs/heads/deploy/aws-ec2
+
+Both halves carry their numeric database id. Pinning that form is strictly
+better than pinning names: a login or a repository name can be renamed and the
+old name re-registered by somebody else, who would then inherit a trust policy
+that still names it. An id is permanent and cannot be re-registered. So a
+policy whose sub lacks `@<digits>` is now a FAILURE rather than an alternative
+spelling -- it is the shape that did not work AND the shape that could one day
+work for the wrong person.
+
+TWO MODES, because this file is run on two different things:
+
+  * the committed TEMPLATE, by CI, where owner, repo and both ids are still
+    placeholders. Shape only.
+  * the RENDERED document, by github-oidc.sh, moments before AWS receives it.
+    There the ids must be digits, and with --expect-sub the whole subject must
+    equal the one derived from the live GitHub API -- which is what catches an
+    id that is well-formed but simply wrong.
+
+A rendered document is told apart from a template by the presence of `__`, so a
+half-rendered policy cannot slip through the looser check.
 """
 import json
 import re
@@ -34,12 +60,24 @@ PROVIDER = "token.actions.githubusercontent.com"
 DEPLOY_BRANCH = "deploy/aws-ec2"
 EXPECTED_AUD = "sts.amazonaws.com"
 
-# The one acceptable shape. Owner and repo may still be the template's
-# placeholders, so they are matched loosely -- but loosely means "no colon and
-# no asterisk", not "anything": a `*` smuggled into the owner would otherwise
-# pass a check whose entire purpose is to reject one.
-SUB_RE = re.compile(
-    r"^repo:[A-Za-z0-9._\-]+/[A-Za-z0-9._\-]+:ref:refs/heads/" + re.escape(DEPLOY_BRANCH) + r"$"
+# The one acceptable shape, in two strictnesses.
+#
+# Owner and repo are matched loosely in both -- loosely meaning "no colon, no
+# asterisk, no @", not "anything": a `*` smuggled into the owner would otherwise
+# pass a check whose entire purpose is to reject one, and allowing `@` there
+# would let `owner@1/repo@2` be read as a name rather than as an id.
+_NAME = r"[A-Za-z0-9._\-]+"
+_REF = r":ref:refs/heads/" + re.escape(DEPLOY_BRANCH) + r"$"
+
+# Rendered: the ids must be digits. This is what AWS receives.
+SUB_RE = re.compile(r"^repo:" + _NAME + r"@[0-9]+/" + _NAME + r"@[0-9]+" + _REF)
+
+# Template: the ids may be the two exact placeholder tokens, and nothing else.
+# Spelling them out rather than accepting "anything with underscores" keeps a
+# typo'd placeholder -- which `render()` would leave in the document verbatim --
+# a failure here rather than an "Not authorized" in CI a day later.
+SUB_TEMPLATE_RE = re.compile(
+    r"^repo:" + _NAME + r"@__GITHUB_OWNER_ID__/" + _NAME + r"@__GITHUB_REPO_ID__" + _REF
 )
 
 # Any condition operator that performs pattern matching. StringEquals is exact;
@@ -51,7 +89,7 @@ FUZZY_OPERATORS = (
 )
 
 
-def check(doc: dict) -> list[str]:
+def check(doc: dict, expect_sub: str | None = None) -> list[str]:
     fails: list[str] = []
 
     statements = doc.get("Statement")
@@ -122,19 +160,44 @@ def check(doc: dict) -> list[str]:
                 f"{where}: `sub` is a list of {len(sub)} values; a list is an OR, "
                 f"and this role has exactly one caller"
             )
-        elif not SUB_RE.match(sub):
-            reason = "does not name the deploy branch"
-            if "*" in sub or "?" in sub:
-                reason = "contains a wildcard"
-            elif "refs/heads/main" in sub:
-                reason = "names main, which is the reference implementation and "\
-                         "must never be able to deploy"
-            elif ":pull_request" in sub or "refs/tags/" in sub:
-                reason = "names something other than a branch ref"
-            fails.append(
-                f"{where}: sub is {sub!r}, which {reason}; expected exactly "
-                f"repo:<owner>/<repo>:ref:refs/heads/{DEPLOY_BRANCH}"
-            )
+        else:
+            # A template still holds placeholders; anything else is what AWS
+            # will receive and is held to the digits.
+            is_template = "__" in sub
+            pattern = SUB_TEMPLATE_RE if is_template else SUB_RE
+            if not pattern.match(sub):
+                reason = "does not name the deploy branch"
+                if "*" in sub or "?" in sub:
+                    reason = "contains a wildcard"
+                elif "refs/heads/main" in sub:
+                    reason = "names main, which is the reference implementation and "\
+                             "must never be able to deploy"
+                elif ":pull_request" in sub or "refs/tags/" in sub:
+                    reason = "names something other than a branch ref"
+                elif "@" not in sub:
+                    reason = ("is the name-only form; GitHub presents the "
+                              "ID-qualified subject, so this matches nothing -- "
+                              "and a bare name can be renamed and re-registered "
+                              "by someone else")
+                elif re.match(r"^repo:" + _NAME + r"/", sub):
+                    reason = ("qualifies the repository but not the owner; both "
+                              "halves carry an id")
+                elif not is_template and re.search(r"@(?![0-9]+[/:])", sub):
+                    reason = "has an id that is not a run of digits"
+                fails.append(
+                    f"{where}: sub is {sub!r}, which {reason}; expected exactly "
+                    f"repo:<owner>@<id>/<repo>@<id>:ref:refs/heads/{DEPLOY_BRANCH}"
+                )
+
+            # The shape can be perfect and the ids still wrong. Only the live
+            # GitHub API knows them, so github-oidc.sh passes what it derived.
+            if expect_sub is not None and sub != expect_sub:
+                fails.append(
+                    f"{where}: sub is {sub!r} but GitHub reports this repository's "
+                    f"subject as {expect_sub!r}; an id that is well-formed and "
+                    f"wrong fails exactly like one that is malformed, except at "
+                    f"the credential exchange in CI rather than here"
+                )
 
         # 4. Belt and braces: no wildcard anywhere in any condition value, under
         #    any operator. The checks above are shape-specific; this one would
@@ -153,10 +216,18 @@ def check(doc: dict) -> list[str]:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    expect_sub: str | None = None
+    if "--expect-sub" in args:
+        i = args.index("--expect-sub")
+        if i + 1 >= len(args):
+            sys.exit("--expect-sub needs the subject it should equal")
+        expect_sub = args[i + 1]
+        del args[i:i + 2]
+    if len(args) != 1:
         print(__doc__)
         return 2
-    path = Path(sys.argv[1])
+    path = Path(args[0])
     if not path.is_file():
         sys.exit(f"no such file: {path}")
 
@@ -165,14 +236,19 @@ def main() -> int:
     except json.JSONDecodeError as exc:
         sys.exit(f"{path} is not valid JSON: {exc}")
 
-    fails = check(doc)
+    fails = check(doc, expect_sub)
     if fails:
         print(f"\n  {path}: {len(fails)} problem(s)\n")
         for f in fails:
             print(f"  FAIL  {f}")
         print()
         return 1
-    print(f"  {path}: the trust policy admits one branch of one repository only")
+    mode = "template" if "__" in path.read_text() else "rendered"
+    extra = ", matching the subject GitHub reports" if expect_sub else ""
+    print(
+        f"  {path}: the trust policy admits one branch of one repository only "
+        f"({mode}, ID-qualified{extra})"
+    )
     return 0
 
 
