@@ -168,6 +168,16 @@ done
 # copies under ${SF2_ROOT}/bin were never the problem: they were 0700, which is
 # executable by root. These are the ones nobody set.
 #
+# 0700, not 0755, and matching the DIRECTORY rather than ${SF2_ROOT}/bin's
+# convention. ${RELEASE_DIR} is already 0700 root-owned, so group and other
+# cannot reach these files whatever the bits say -- but a release directory
+# holds the .env beside them, and "everything in here is root-only" is a rule
+# worth being able to state about a directory without exceptions in it.
+#
+# It covers .sh AND .py: alert-relay.py is an operator script that gets run by
+# hand (`--test`, `--status`) exactly as backup.sh does, and the extension says
+# nothing about that.
+#
 # Done here rather than only at install, because the release directory is
 # where a human lands when a deploy has just failed -- `current` has not moved,
 # ${SF2_ROOT}/bin still holds the PREVIOUS release's scripts, and the scripts
@@ -177,7 +187,7 @@ done
 # executed, so an execute bit on it would be decoration that implies a way of
 # running it that nothing uses.
 for f in "${EXEC_FILES[@]}"; do
-    run chmod 0755 "${RELEASE_DIR}/${f}"
+    run chmod 0700 "${RELEASE_DIR}/${f}"
 done
 
 if [[ "${DRY_RUN}" == "no" ]]; then

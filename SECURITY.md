@@ -242,23 +242,72 @@ every row when the scanner never said would be the most useful-looking lie the
 tool could tell. Fixed-in versions in this file come from the Debian and Alpine
 security trackers, read by hand.
 
-**The dependency gap.** Basic scanning compares installed **OS packages** against
-the Clair CVE database for the base image's distribution and stops there. It
-does not read `requirements.txt` or `package-lock.json`. So every finding above
-is a Debian or Alpine package, and a completely clean report would say the base
-images are current while telling us nothing about `fastapi`, `langgraph`,
-`a2a-sdk`, `next`, or anything else this project actually chose. **A clean scan
-is not a clean application.** Adding `pip-audit` / `npm audit` (or `osv-scanner`,
-which covers both ecosystems in one pass) is on the backlog in `CLAUDE.md`,
-along with the note that the *gate* is a separate decision from the *report*.
+**The dependency gap, and it is no longer hypothetical.** Basic scanning
+compares installed **OS packages** against the Clair CVE database for the base
+image's distribution and stops there. It does not read `requirements.txt` or
+`package-lock.json`. So every finding above is a Debian or Alpine package, and a
+completely clean report would say the base images are current while telling us
+nothing about `fastapi`, `langgraph`, `a2a-sdk`, `next`, or anything else this
+project actually chose. **A clean scan is not a clean application.**
+
+Phase 10 measured exactly how much that gap hid. `pip-audit` run inside the
+built `sf2-api` image, against the pins it had been deploying with:
+
+```
+  Found 36 known vulnerabilities in 2 packages
+    pyjwt      2.10.1    11 advisories    fixed in 2.13.0 - 2.15.0
+    starlette  0.41.3    25 advisories    fixed in 0.47.2 - 1.3.1
+```
+
+Thirty-six, in the two packages that sit directly on the request path — the JWT
+library that decides who a caller is, and the ASGI layer every request passes
+through — and **ECR had never reported one of them**, because neither is an OS
+package. They are fixed by the Phase 10 upgrade:
+
+| package | from | to |
+|---|---|---|
+| `fastapi` | 0.115.6 | 0.168.4 |
+| `starlette` | *unpinned* | 1.11.2 |
+| `prometheus-fastapi-instrumentator` | 7.1.0 | 8.1.1 |
+| `pyjwt` | 2.10.1 | 2.15.0 |
+
+The four move together or not at all: instrumentator 8 requires Starlette 1.x,
+and `fastapi` 0.168 accepts a range spanning the 0.x/1.x boundary. **Starlette
+is now pinned explicitly** although nothing imports it directly — it arrived as
+a transitive dependency, which made it the one package in that file that
+floated, and it is where 25 of the 36 findings were. A requirements file that
+pins twelve packages and lets the thirteenth drift is pinning nothing in
+particular.
+
+`pip-audit` against the new pins reports **no known vulnerabilities**. Its only
+remaining finding anywhere is `pip` 25.0.1 itself, from `python:3.12-slim` — the
+installer, not a runtime dependency; nothing imports it after the build.
+
+A Starlette major is where dependency ordering, exception handlers and response
+classes change, so the upgrade was checked on the paths most likely to break
+*quietly*: the two spend-cap specs (a 503 raised from a dependency), the
+admin-gated Grafana proxy, and narration. All three still refuse the right
+callers — 403 for a free user, 401 with no cookie, 404 rather than 403 for a
+turn the caller does not own. **A tier gate that stopped refusing would pass
+every functional test in the suite.**
+
+Adding `pip-audit` / `npm audit` (or `osv-scanner`, which covers both ecosystems
+in one pass) to CI is still on the backlog in `CLAUDE.md`, along with the note
+that the *gate* is a separate decision from the *report*. The difference now is
+that we know what it would have caught.
 
 **The configuration gap.** A scanner reads an image; it never sees how the image
 is *run*. Nothing in any report above would change if the gateway ran as root, if
 Grafana published a port, if the metadata hop limit were 2, or if the tool
 servers sat on the `monitoring` network with an anonymous-Viewer Grafana. Those
 are the controls this deployment actually rests on, and each has its own
-assertion instead: `check_deploy_compose.py`'s 14 rules on the rendered compose
-file, `check_iam_policies.py` on every inline policy, and the IMDS proof above.
+assertion instead: `check_deploy_compose.py`'s 15 rules on the rendered compose
+file, `check_iam_policies.py`'s 9 on every inline policy, and the IMDS proof
+above. Phase 10 added one of each kind: rule 15 asserts every service carries
+`restart: unless-stopped` and that `migrate` does not, and rules 8 and 9 confine
+`sns:Publish` to one named topic and `cloudwatch:PutMetricData` to the `sf2`
+namespace (rules 7 and 8) — the latter checking the condition's KEY AND VALUE, because a
+condition on an unrelated key narrows nothing while looking entirely correct.
 **A clean scan says the packages are current. It says nothing about whether the
 system is contained.**
 

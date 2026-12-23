@@ -781,13 +781,14 @@ Everything below runs with no AWS credentials and no stack, except where noted.
 | Script | Asserts |
 |---|---|
 | `infra/aws/check_params.py` | 8 rules: Parameter Store, `.env.example` and the rendered bundle agree three ways, including that `deploy.sh`'s own `REQUIRED_PARAMS` matches `params.sh` |
-| `infra/aws/check_iam_policies.py` | 7 rules on all three inline policies: no wildcards, `Resource: "*"` only where AWS leaves no choice and only with a condition, `ssm:SendCommand` confined to `tag:Project=sf2` |
+| `infra/aws/check_iam_policies.py` | 9 rules on all three inline policies: no wildcards, `Resource: "*"` only where AWS leaves no choice and only with a condition, `ssm:SendCommand` confined to `tag:Project=sf2` |
 | `infra/aws/check_s3_lifecycle.sh` | the bucket's retentions as well as the limits — a lifecycle rule is a standing instruction to delete data |
 | `infra/deploy/check_imds_proof.sh` | the IMDS proof cannot pass because something is **absent** (6 scenarios) |
 | `infra/deploy/check_deploy.sh` | `deploy.sh` end to end against stubbed aws, docker, curl and systemctl (7 scenarios, 65 assertions). **Needs a root-equivalent namespace, so it is run by hand, not in `verify`** |
 
-`scripts/check_deploy_compose.py` is now **14 rules plus 2 bundle rules**; rule
-14 pins the Compose project name to `sf2`, which is what makes `up` from a new
+`scripts/check_deploy_compose.py` is now **15 rules plus 2 bundle rules** (14
+after step 4; Phase 10 added rule 15, the restart policies); rule 14 pins the
+Compose project name to `sf2`, which is what makes `up` from a new
 release directory *replace* the running stack instead of starting a second one
 beside it with empty volumes.
 
@@ -926,6 +927,23 @@ application could serve from.
 sudo /opt/sf2/bin/imds-proof.sh
 ```
 
+**The alerting.** The relay runs every minute under `sf2-alerts.timer`; these
+are the by-hand forms. `--status` and `--dry-run` send nothing.
+
+```fish
+sudo /opt/sf2/bin/alert-relay.py --status     # what is firing, what is blind
+sudo /opt/sf2/bin/alert-relay.py --dry-run    # every check, printing what it would send
+sudo /opt/sf2/bin/alert-relay.py --test       # one test email to sf2-alarms
+systemctl list-timers sf2-alerts.timer
+journalctl -u sf2-alerts.service -n 50
+```
+
+An alert that is **frozen** rather than resolved is the relay saying it cannot
+see, not that nothing is wrong: `--status` lists which check went blind. To see
+the whole path work, stop the Prometheus container for about seven minutes and
+start it again — expect one alert email and one resolved email, with no effect
+on readers.
+
 **Scan report.** Read-only, exits 0 whatever it finds.
 
 ```fish
@@ -945,32 +963,107 @@ python3 -I infra/aws/check_trust_policy.py --kind deploy infra/aws/gha-deploy-tr
 ./infra/aws/check_lifecycle_policy.sh
 ./infra/aws/check_s3_lifecycle.sh
 ./scripts/check_cap_twins.sh
+./scripts/check_alerts.sh                                # promtool, from the pinned image
+python3 -I infra/deploy/test_alert_relay.py
+./infra/deploy/check_release_files.sh
+./infra/aws/heartbeat-alarm.sh --dry-run
 ./infra/deploy/check_imds_proof.sh
 ./infra/deploy/check_deploy.sh                           # needs unshare -r; run by hand
 ./scripts/check_fake_guards.sh                           # boots every image; slow
 cd web; npx tsc --noEmit; npm run lint; npm run e2e
 ```
 
-## Phase 10: the backlog
+## Phase 10: the last phase — **done**
 
-Every open item, from Phase 9 steps 1–4 and before, in one list. **None of these
-is started.** Each says what it is, why it was not done, and — where there is
-one — the trap waiting in it, because the reason something was deferred is
-usually the most useful thing known about it.
+Four parts, nine commits. **The project is finished.** What shipped:
+
+1. **Two fixes to the live site.** Every production service now carries
+   `restart: unless-stopped` (nothing did, so a reboot — including the
+   `recover` action — left the site down), and `wait_for_containers` needs four
+   consecutive good polls with no RestartCount change, because a restart policy
+   makes a crash-looping container report `running` between crashes. The
+   gateway's vulnerable packages moved together: 36 known vulnerabilities in
+   `pyjwt` and `starlette` before, none after.
+2. **Alerting**, below.
+3. **A README** a reader can start from, with a rendered architecture diagram
+   and a screenshot. It was a raw Mermaid dump of the LangGraph nodes.
+4. Close-out: this section, `SECURITY.md`, and release files chmod 0700.
+
+### Alerting: Prometheus evaluates, the host delivers
+
+Nine rules in `monitoring/alerts.yml`, baked into the Prometheus image and
+validated by `promtool check config` AT BUILD TIME — the run-time failure is
+silence, because Prometheus loads a rule file it cannot parse as zero rules and
+starts cleanly.
+
+**Not Alertmanager, and the reason is structural.** To email anything it would
+need AWS credentials, and `HttpPutResponseHopLimit=1` deliberately keeps
+containers away from the instance role. Raising the hop limit turns a web bug
+into an AWS-account bug; storing a key in a container is what the OIDC pipeline
+exists to avoid. So `infra/deploy/alert-relay.py` runs on the host, every
+minute, under `sf2-alerts.timer`. It also sees four things no container can:
+disk, memory, the backup marker, and containers Prometheus does not scrape.
+
+Things later work must not undo:
+
+- **Every threshold is a half-integer.** `increase()` extrapolates to the window
+  edges, so two events in fifteen minutes evaluate to about 2.1. `> 2` would be
+  satisfied by ONE event whose extrapolation rounded up; `> 1.5` means two or
+  more. `> 1` and `> 1.5` differ on exactly the case each alert is about.
+- **The three exclusions are load-bearing**, and each has a proven mutant. A cap
+  refusal is a deliberate 503 and a refused narration is also counted as an
+  `audio_tools` error, so without them the budget working looks like an outage.
+  `NarrationFailing` SUBTRACTS the narration cap refusals; that rule is what
+  lets the other two exclude narration without losing it.
+- **`SpendAboveBudget` needs `or vector(0)` on each half.** `sum()` over a
+  metric with no series returns an EMPTY vector, and empty plus anything is
+  empty — the LLM and TTS metrics live in different services, so "one has no
+  series yet" is normal on a fresh deploy and the rule could otherwise never
+  fire. The same trap bites `NarrationFailing`'s subtraction, which is safe only
+  because `gateway/metrics.py` pre-initialises all four (cap, reason) pairs.
+- **The dependency label is not the service name.** `narrative_director` vs
+  `narrative-director`; annotations use `reReplaceAll "_" "-"`. Found by reading
+  a delivered email, not the YAML.
+- **A CHECK THAT COULD NOT LOOK NEVER RESOLVES ITS ALERTS.** It freezes them and
+  after five minutes raises an alert about itself. One deliberate exception: the
+  site check, where failing to reach the site IS the finding.
+- **State is saved only AFTER a successful publish**, so a failed SNS call is
+  retried rather than swallowed. And **a pass that cannot publish sends no
+  heartbeat**, so a blind relay trips the CloudWatch alarm instead of reporting
+  that it is alive while dropping everything.
+- `cloudwatch:PutMetricData` has NO resource type, so the namespace condition is
+  the only scope there is. `check_iam_policies.py` rule 9 checks the key AND the
+  value — a condition on an unrelated key satisfies `NEEDS_CONDITION` while
+  narrowing nothing, and nothing would look wrong.
+- **`heartbeat-alarm.sh` refuses until a heartbeat has arrived.** An alarm on a
+  never-written metric goes straight to ALARM under `--treat-missing-data
+  breaching` and emails that the monitoring is down on a deployment where it was
+  never switched on — indistinguishable from the real thing.
+
+```fish
+./scripts/check_alerts.sh                      # promtool + every alert is covered
+python3 -I infra/deploy/test_alert_relay.py    # 64 assertions, injected clock
+./infra/deploy/check_release_files.sh          # the upload list and RELEASE_FILES agree
+./infra/aws/heartbeat-alarm.sh --dry-run
+```
+
+On the host:
+
+```fish
+sudo /opt/sf2/bin/alert-relay.py --status      # what is firing, what is blind
+sudo /opt/sf2/bin/alert-relay.py --test        # one test email
+sudo /opt/sf2/bin/alert-relay.py --dry-run     # every check, nothing sent
+systemctl list-timers sf2-alerts.timer
+journalctl -u sf2-alerts.service -n 50
+```
+
+### What is still open
+
+Not deferred for lack of time — each is a decision, and the reason is the most
+useful thing known about it.
 
 ### Operations
 
-- **Alerting rules.** Prometheus has the metrics and Grafana draws them, but
-  nothing pages. The host has two CloudWatch alarms (`StatusCheckFailed_System`
-  with the `recover` action, and `CPUCreditBalance`) and the application has
-  none: a spend cap hitting its limit, a turn failure rate, a 5xx rate and the
-  nightly backup not running are all silent. **Start with the backup**, which is
-  the only one whose failure is invisible *and* unrecoverable — `OnFailure=` on
-  `sf2-backup.service` pointed at a unit that writes to SNS is most of it.
-- **A README and an architecture diagram.** `README.md` is currently one mermaid
-  graph of the LangGraph nodes and nothing else: no description of what the
-  project is, no diagram of the deployed system, no screenshots. This is a
-  portfolio project whose front door is that file.
 - **Terraform (or CDK) for `infra/aws/`.** Deliberately not done: there are a
   handful of resources, all created once, and the thing that actually needs to be
   reviewable is *what the trust policy permits* — which reads better as 20 lines
@@ -996,6 +1089,9 @@ usually the most useful thing known about it.
   isolated project loses the same twenty minutes.
   `COMPOSE_PROJECT_NAME=ci-repro npm run e2e` is the workaround; the fix is one
   `-p ${process.env.COMPOSE_PROJECT_NAME ?? "sf2_prototype"}` in the helper.
+  `alert-relay.py` hit the same wall in Phase 10 and took the fix:
+  `SF2_COMPOSE_PROJECT` defaults to `sf2` and is overridable, which is what let
+  the relay be proven against the development stack rather than against stubs.
 - **`audio_cache` exists in the dev database and is deliberately not migrated.**
   Five columns, zero rows, and the only mention anywhere is
   `StoryForge2_Project_Spec.md:234` — no `.py`, `.ts` or `.sql` refers to it, and
@@ -1019,8 +1115,11 @@ usually the most useful thing known about it.
   completely clean report would say the base images are current while telling us
   nothing about `fastapi`, `langgraph`, `a2a-sdk` or `next`. Add `pip-audit`
   across the ten Python requirements files and `npm audit`, or `osv-scanner`,
-  which covers both ecosystems in one pass and avoids ten invocations. **Decide
-  the gate separately from the report**: a scanner that fails the build on a
+  which covers both ecosystems in one pass and avoids ten invocations. Phase 10
+  produced the first evidence that this is worth doing: `pip-audit` against the
+  gateway's old pins found **36 known vulnerabilities in 2 packages**, neither
+  of which ECR had ever reported, and its only remaining finding is `pip`
+  itself from the base image. **Decide the gate separately from the report**: a scanner that fails the build on a
   transitive advisory with no fix available blocks deploys for something nobody
   can act on. The likely shape is report-always, fail only on a CRITICAL with a
   fix.

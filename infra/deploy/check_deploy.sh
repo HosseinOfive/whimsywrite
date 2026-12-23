@@ -350,7 +350,7 @@ assert_modes() {
     local root="$1" systemd="$2" rel="$3" f
     say "    -- file modes"
     for f in $(exec_files); do
-        mode     "release ${f} is 0755"      "${rel}/${f}"      755
+        mode     "release ${f} is 0700"      "${rel}/${f}"      700
         runnable "release ${f} runs as ./${f}" "${rel}/${f}"
         mode     "bin/${f} is 0755"          "${root}/bin/${f}" 755
         runnable "bin/${f} runs as ./${f}"   "${root}/bin/${f}"
