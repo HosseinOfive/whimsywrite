@@ -73,7 +73,14 @@ gzip -t "${OUT}" 2>/dev/null || die "${OUT} is not a valid gzip stream."
 SIZE="$(stat -c %s "${OUT}")"
 [[ "${SIZE}" -gt 1000 ]] || die "${OUT} is only ${SIZE} bytes. A dump of this
     schema is never that small -- the db container was probably not running."
-gzip -dc "${OUT}" | grep -qE '^(CREATE TABLE|COPY )' \
+# PROCESS SUBSTITUTION, NOT A PIPE, and this one is a live bug rather than a
+# lint. `grep -q` stops at the first match -- which is near the top of a dump --
+# and `gzip -dc` then takes a SIGPIPE and exits 141. Under `set -o pipefail` the
+# pipeline's status is that 141, so a PERFECTLY GOOD backup is declared "not a
+# schema dump", and the larger the dump the more reliably it happens. Whether
+# the gzip decompresses is already answered by `gzip -t` above, so nothing is
+# lost by taking gzip out of the status.
+grep -qE '^(CREATE TABLE|COPY )' < <(gzip -dc "${OUT}") \
     || die "${OUT} contains no CREATE TABLE or COPY. It is not a schema dump."
 TABLES="$(gzip -dc "${OUT}" | grep -c '^CREATE TABLE' || true)"
 say "  dumped ${NAME}: ${SIZE} bytes, ${TABLES} tables"

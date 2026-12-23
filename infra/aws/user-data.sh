@@ -165,7 +165,10 @@ fi
 # `compose up` rather than from the second boot onward.
 echo
 echo "--- swap (${SWAP_SIZE_MB} MB) ---"
-if swapon --show=NAME --noheadings | grep -qx "${SWAPFILE}"; then
+# `<<<` rather than a pipe into `grep -q`: under `set -o pipefail` grep exits
+# as soon as it matches, the producer takes a SIGPIPE, and the pipeline's status
+# becomes 141 -- so the MATCHING case can report failure. See SC2337.
+if grep -qx "${SWAPFILE}" <<< "$(swapon --show=NAME --noheadings)"; then
     echo "already active"
 else
     if [[ ! -f "${SWAPFILE}" ]]; then
@@ -240,7 +243,8 @@ if [[ "${COMPOSE_PATH_TAKEN}" == FAILED:* ]]; then
     FAILED+=("Compose install: ${COMPOSE_PATH_TAKEN}")
 fi
 [[ -d "${SF2_ROOT}/releases" ]] || FAILED+=("${SF2_ROOT}/releases was not created")
-swapon --show=NAME --noheadings | grep -qx "${SWAPFILE}" || FAILED+=("swap is not active")
+grep -qx "${SWAPFILE}" <<< "$(swapon --show=NAME --noheadings)" \
+    || FAILED+=("swap is not active")
 systemctl is-active --quiet docker || FAILED+=("the docker service is not active")
 
 if [[ "${#FAILED[@]}" -gt 0 ]]; then

@@ -95,8 +95,14 @@ scenario() {
     local mode="$1" want_exit="$2" want_text="$3" label="$4"
     local out status
     set +e
+    # STDIN FROM /dev/null, and it is not cosmetic: the docker stub drains
+    # stdin so the probe's heredoc is swallowed, and on the calls that carry no
+    # heredoc that `cat` reads the harness's OWN stdin instead. Under CI stdin is
+    # already /dev/null, so this passed there and HUNG FOREVER for a human
+    # running it in a terminal. A heredoc is a per-command redirection, so the
+    # probe still receives its program.
     out="$(cd / && PATH="${WORK}/bin:${PATH}" STUB_MODE="${mode}" \
-           COMPOSE_DIR="${WORK}/current" bash "${SCRIPT}" 2>&1)"
+           COMPOSE_DIR="${WORK}/current" bash "${SCRIPT}" 2>&1 < /dev/null)"
     status=$?
     set -e
 
@@ -118,6 +124,10 @@ scenario() {
         FAILS=$((FAILS + 1))
         printf '  FAIL  %-10s %s\n' "${mode}" "${label}"
         printf '        %s\n' "${why}"
+        # SC2001's suggested ${var//search/replace} needs a nested $'\n' on both
+        # sides to indent a multi-line string, which is less readable than the
+        # sed it replaces. The input is one captured variable, not a filename.
+        # shellcheck disable=SC2001
         sed 's/^/        | /' <<< "${out}"
     fi
 }

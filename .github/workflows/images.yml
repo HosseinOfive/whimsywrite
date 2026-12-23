@@ -374,6 +374,20 @@ jobs:
           # artefact anyone with read access to the run can download. Images
           # are pinned because the bundle must say what runs; everything else
           # stays a reference the instance's own env file fills in.
+          #
+          # The single quotes are load-bearing, which is why shellcheck's SC2016
+          # is silenced here rather than obeyed: envsubst takes this argument as
+          # a LITERAL string whose ${VAR} references are the allowlist. Double
+          # quotes would let the shell expand both first, handing envsubst a
+          # string with no references in it. Measured, not assumed:
+          #
+          #   envsubst '${ONE}'        a=1        b=${TWO}    <- allowlist works
+          #   envsubst "${ONE} ${TWO}" a=${ONE}   b=${TWO}    <- substitutes NOTHING
+          #
+          # So the mistake fails closed rather than leaking, and rule B1 catches
+          # it -- but it catches it after a full build, which is a long way to
+          # travel for a pair of quotes.
+          # shellcheck disable=SC2016
           envsubst '${ECR_REGISTRY} ${IMAGE_TAG}' \
             < deploy/docker-compose.render.yml \
             > deploy/docker-compose.yml

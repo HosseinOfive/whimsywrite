@@ -354,8 +354,14 @@ smoke_test() {
 
     # Asserted, because it is a step-4 acceptance criterion and because its
     # absence is invisible in a browser.
-    if curl -fsSI --max-time 10 "https://${domain}/" 2>/dev/null \
-         | grep -qi '^strict-transport-security:'; then
+    # The headers are captured first rather than piped into `grep -qi`: grep
+    # would exit on the match, curl would take a SIGPIPE, and pipefail would
+    # report 141 -- so a response that DOES carry HSTS could fail this check and
+    # roll the release back. `|| true` because a non-200 here is already covered
+    # by the GET above, and an empty capture fails the grep on its own.
+    local headers
+    headers="$(curl -fsSI --max-time 10 "https://${domain}/" 2>/dev/null || true)"
+    if grep -qi '^strict-transport-security:' <<< "${headers}"; then
         say "    HSTS header           present"
     else
         say "    HSTS header           MISSING"

@@ -159,9 +159,12 @@ say "  restored with no errors"
 EXPECTED=(users games turns)
 MISSING=()
 for tbl in "${EXPECTED[@]}"; do
-    docker exec -e PGPASSWORD="${DRILL_PASS}" "${DRILL_NAME}" \
+    # `<<<` rather than a pipe: `grep -q` exits on the match, the producer
+    # takes a SIGPIPE, and pipefail turns that into a non-zero pipeline -- so a
+    # table that IS present can be reported missing.
+    grep -q "^${tbl}$" <<< "$(docker exec -e PGPASSWORD="${DRILL_PASS}" "${DRILL_NAME}" \
         psql -U postgres -d storyforge -tAc "SELECT to_regclass('public.${tbl}')" \
-        2>/dev/null | grep -q "^${tbl}$" || MISSING+=("${tbl}")
+        2>/dev/null)" || MISSING+=("${tbl}")
 done
 [[ "${#MISSING[@]}" -eq 0 ]] \
     || die "restored, but these tables are absent: ${MISSING[*]}"
