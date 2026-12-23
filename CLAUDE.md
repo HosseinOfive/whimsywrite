@@ -605,4 +605,42 @@ than a fix.
   with no fix available would block deploys for something nobody can act on. The
   likely shape is report-always, fail only on a CRITICAL with a fix.
 
+**On the backlog, from the image-hardening pass.** Both remove a whole class of
+finding rather than patching instances of it, which is why neither was done in a
+commit whose job was to stop the bleeding. `SECURITY.md` has the current rows.
+
+- **Rebuild Prometheus as a multi-stage image onto a distroless base**, copying
+  the static Go binary and dropping busybox entirely. That deletes all six
+  remaining busybox findings at once, and every future one, because there would
+  be no shell, no coreutils and no package manager in the image at all —
+  `prom/prometheus` ships a **full busybox** (every applet from `awk` to `wget`
+  to `vi`) purely so the image has a shell, and Prometheus itself invokes none
+  of it. `/bin/prometheus` and `/bin/promtool` are both real Go binaries, so the
+  copy is two files plus `/etc/prometheus/prometheus.yml`.
+  - **The healthcheck question, checked first, as it should be: there is no
+    healthcheck.** Neither the compose file nor `prom/prometheus:v3.17.0`
+    declares one (`Config.Healthcheck` is `null` on the running container), and
+    nothing in the stack depends on Prometheus being healthy. So a distroless
+    move breaks nothing today. It does **close the door on the easy version of
+    one**: the obvious `wget -qO- localhost:9090/-/healthy` works only because
+    busybox provides `wget`. If a healthcheck is ever wanted, add it *before* the
+    distroless move and it will have to be an exec-form probe that needs no
+    shell — which is a reason to do these in that order, not a reason to skip the
+    move.
+  - The cost is owning a build we currently get upstream: a new `FROM` to track,
+    and the chance of missing a file the binary expects at runtime (console
+    templates, for instance, are absent from this image but exist in others).
+- **A minimal Python base, to drop `perl-base` and `util-linux`.** Those two
+  packages are the entire remaining Debian finding set, and neither is invoked by
+  anything: the services run `uvicorn`/`python main.py` and never shell out.
+  Distroless `python3` or a `-slim` build with the packages removed would delete
+  twenty of the twenty-one remaining criticals in one change, across ten images.
+  - **Measure before committing to it.** Distroless Python pins its own CPython
+    patch version independently of the `python:` tags, has no shell (so
+    `docker compose exec … sh` stops working, which this project has leaned on
+    for every spend-cap and guard proof), and `pip install` must happen in a
+    builder stage. The ten Dockerfiles are near-identical, so the change is
+    mechanical — but `check_fake_guards.sh` boots every image across 61 cases and
+    is the thing that would have to keep passing.
+
 **Not on the backlog, and deliberately so:** "restore the spec's story constants". `SEGMENT_WORDS` 60–90, delta 12–25 and `ENDING_WORDS` 120–180 are the shipped values, not loosened test values. At the 60 chars/s reveal a 150–200-word segment takes ~17s to finish appearing and a 300–400-word ending ~35s, and at a delta of 5–15 a free 10-turn story almost always ends on `turn_limit` before reaching progress 100. The full reasoning is beside the constants in `mcp_servers/story_tools/main.py`. Changing them is a product decision about pacing, not a cleanup.

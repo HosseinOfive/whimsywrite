@@ -9,10 +9,7 @@ application's own dependencies — see *The dependency gap* below, which is the
 larger of the two blind spots.
 
 **Last reconciled:** 2026-12-23, against the images built from commit
-`2e004c48024d092a6c5aab43d176b5c784bb57ff`. **The CVE column is not yet filled
-in** — see *Filling this in* at the end.
-
----
+`1de89bae` (CI green). Every residual finding below is listed with its evidence.
 
 ## How to reproduce the data
 
@@ -65,36 +62,111 @@ is immutable, tagged by commit SHA, ECR tag mutability is `IMMUTABLE`, and the
 instance pulls by that tag. A deploy is still exactly pinned to one set of
 bytes. It is the *rebuild* that may differ, not the artefact.
 
-## What remains, and why it is not urgent
+## What was cleared, and what remains
 
-**None of the flagged packages is on a request path.** That is the whole of the
-argument, and it is an argument about reachability, not about severity.
+**The build-time upgrade in `1de89bae` cleared every Alpine finding.** caddy,
+grafana and web all went from their earlier counts to **0 CRITICAL / 0 HIGH** —
+caddy and grafana from 1/14 each, web from 0/3. That is the `apk upgrade
+--no-cache` step working exactly as intended: Alpine had already published the
+fixed packages, and the upstream images had not yet rebuilt with them.
 
-| Package | Where | CVEs | Why it is not reachable here |
-|---|---|---|---|
-| `perl` | 10 Python images (Debian 13) | *(fill from re-scan)* | Not invoked by any service. The Python processes run `uvicorn`/`python main.py`; nothing shells out, and no request path reaches an interpreter other than CPython. |
-| `util-linux` | 10 Python images (Debian 13) | *(fill from re-scan)* | Same. The flagged binaries are administrative tools no service calls. |
-| `openssl` | caddy, grafana (Alpine 3.24.4) | *(fill from re-scan)* | **Caddy and Grafana are static Go programs.** Go's crypto/tls is used for TLS, not Alpine's libssl; the package is present but not linked by the running binary. |
-| `zlib` | caddy, grafana (Alpine 3.24.4) | *(fill from re-scan)* | Same — Go's `compress/flate` is used, not Alpine's zlib. |
-| `busybox` | prometheus (busybox base) | *(fill from re-scan)* | Prometheus never invokes a shell. It is also reachable only over the `monitoring` network — from `api` and `grafana` — and **never from a browser**: Phase 9 step 1 removed its published port, and Grafana is reachable only through the admin-gated gateway proxy. |
-| `busybox` | web (Alpine 3.25.1) | *(fill from re-scan)* | The Next server is `node server.js`. There is no shell in the request path at all. HIGH only; no CRITICAL. |
+**The Debian and busybox findings are unchanged**, for two different reasons,
+both evidenced below rather than inferred.
 
-**Prometheus cannot be patched from here, and that is a property of the base.**
-`prom/prometheus` is built on busybox: it has `/bin/busybox` and **no package
-manager at all** — no `apk`, no `apt-get`, not even an `/etc/os-release` — and
-runs as uid 65534. Verified by running a shell in it. The only lever would be a
-Prometheus release whose own base busybox is newer, and **v3.17.0 is already the
-newest release** (2026-12-10): there is no 3.17.x patch, and the only newer tags
-are on the 3.13 maintenance line, which would be a downgrade of the feature
-release. The alternative — building Prometheus onto a base we control — means
-owning the build of a component we currently get upstream, which is not worth it
-for findings in a binary nothing invokes.
+### Debian 13 (trixie) — the ten Python services
 
-**Re-check on the next scan.** Everything in the table above should be re-read
-after each deploy, because "no upstream fix as of today" is a statement with a
-date on it. The `apt-get upgrade` and `apk upgrade` steps mean some of these
-rows should simply disappear; the ones that remain are findings the
-distributions have not fixed yet.
+Still 2 CRITICAL / 5 HIGH, identically across all ten, because the finding is in
+the shared base layer.
+
+**Evidence that no fix exists, not that the upgrade is broken.** Run inside the
+locally built image, after a fresh `apt-get update`:
+
+```fish
+docker run --rm --entrypoint sh sf2_prototype-api -c '
+  apt-get update -qq && apt-cache policy perl perl-base util-linux'
+```
+
+```
+perl:
+  Installed: (none)
+  Candidate: 5.40.1-6+deb13u1
+perl-base:
+  Installed: 5.40.1-6+deb13u1
+  Candidate: 5.40.1-6+deb13u1
+       500 http://deb.debian.org/debian trixie/main amd64 Packages
+util-linux:
+  Installed: 2.41.5-0+deb13u1
+  Candidate: 2.41.5-0+deb13u1
+       500 http://deb.debian.org/debian trixie/main amd64 Packages
+       500 http://deb.debian.org/debian-security trixie-security/main amd64 Packages
+```
+
+**Installed equals Candidate for both installed packages.** There is nothing for
+`apt-get upgrade` to install, so the upgrade line is working and had nothing to
+apply — the opposite conclusion (a newer candidate sitting uninstalled) would
+have meant the upgrade was broken, and it is not. For `util-linux` the evidence
+is stronger still: apt can **see `trixie-security`** and that repository carries
+no newer version either, so this is not a case of the security suite being
+unreachable.
+
+One correction to how the scanner names things: **`perl` is not installed at
+all.** Only `perl-base` is. ECR reports findings against the Debian *source*
+package (`perl`), whose installed binary package here is `perl-base`. The rows
+below say which.
+
+| CVE | Package | Installed | Evidence | Why it is not reachable here | |
+|---|---|---|---|---|---|
+| `CVE-2026-151128` | `perl-base` (src: `perl`) | `5.40.1-6+deb13u1` | Installed == Candidate, no fix in trixie/main as of **2026-12-23** | Nothing invokes Perl. The services run `uvicorn` / `python main.py`; no request path shells out, and no code path reaches an interpreter other than CPython. `perl` proper is absent; only `perl-base` is present, as a dependency of the base image's own tooling. | CRITICAL · re-check on next scan |
+| `CVE-2026-151129` | `perl-base` (src: `perl`) | `5.40.1-6+deb13u1` | as above | as above | CRITICAL · re-check on next scan |
+| `CVE-2026-148636` | `perl-base` (src: `perl`) | `5.40.1-6+deb13u1` | as above | as above | HIGH · re-check on next scan |
+| `CVE-2026-76642` | `util-linux` | `2.41.5-0+deb13u1` | Installed == Candidate in **both** trixie/main and trixie-security, no fix as of **2026-12-23** | The flagged binaries are administrative tools (mount, login, scheduling utilities) that no service calls. Nothing in a request path executes them, and the containers run as a non-root user with no shell in the serving path. | HIGH · re-check on next scan |
+| `CVE-2026-78408` | `util-linux` | `2.41.5-0+deb13u1` | as above | as above | HIGH · re-check on next scan |
+| `CVE-2026-78409` | `util-linux` | `2.41.5-0+deb13u1` | as above | as above | HIGH · re-check on next scan |
+| `CVE-2026-78410` | `util-linux` | `2.41.5-0+deb13u1` | as above | as above | HIGH · re-check on next scan |
+
+### busybox — Prometheus
+
+Still 1 CRITICAL / 5 HIGH. **Evidence is "upstream image", because there is no
+package manager to query.** `prom/prometheus` is built on busybox: `/bin/busybox`
+and nothing else — no `apk`, no `apt-get`, not even an `/etc/os-release` — running
+as uid 65534. Verified by running a shell in it. So `apt-cache policy` has no
+analogue here; the version is whatever the upstream image shipped.
+
+**And there is nothing newer to move to.** `v3.17.0` is the newest Prometheus
+release (2026-12-10); there is no `3.17.x` patch, and the only newer tags are on
+the 3.13 maintenance line, which would be a downgrade of the feature release.
+
+| CVE | Package | Installed | Evidence | Why it is not reachable here | |
+|---|---|---|---|---|---|
+| `CVE-2026-136411` | `busybox` | `1.38.0` (upstream image) | No package manager in the base; `prom/prometheus:v3.17.0` is the newest release as of **2026-12-23** | Prometheus never invokes a shell — its entrypoint is the single Go binary `/bin/prometheus`. It is also reachable **only over the `monitoring` network**, from `api` and `grafana`: step 1 removed its published port, and Grafana itself is reachable only through the admin-gated gateway proxy. Nothing a browser can send reaches it. | CRITICAL · re-check on next scan |
+| `CVE-2026-157324` | `busybox` | `1.38.0` (upstream image) | as above | as above | HIGH · re-check on next scan |
+| `CVE-2026-38752` | `busybox` | `1.38.0` (upstream image) | as above | as above | HIGH · re-check on next scan |
+| `CVE-2026-38753` | `busybox` | `1.38.0` (upstream image) | as above | as above | HIGH · re-check on next scan |
+| `CVE-2026-38754` | `busybox` | `1.38.0` (upstream image) | as above | as above | HIGH · re-check on next scan |
+| `CVE-2026-38755` | `busybox` | `1.38.0` (upstream image) | as above | as above | HIGH · re-check on next scan |
+
+### Totals, counted both ways
+
+**13 distinct findings remain: 3 CRITICAL and 10 HIGH**, in two base images.
+
+**As ECR counts them — per image, across fourteen — that is 21 CRITICAL and 55
+HIGH**, down from 23 and 86. The gap between those two numbers is the whole
+reason this file says to read a scan by base image: ten of the fourteen images
+are the same `python:3.12-slim`, so its 2 CRITICAL and 5 HIGH are counted ten
+times. Twenty of the twenty-one remaining criticals are two Perl CVEs.
+
+| | distinct | as ECR reports |
+|---|---|---|
+| Debian 13 (×10 images) | 2 C / 5 H | 20 C / 50 H |
+| busybox (×1 image) | 1 C / 5 H | 1 C / 5 H |
+| **total** | **3 C / 10 H** | **21 C / 55 H** |
+
+**"Re-check on next scan" is not a formality.** Every "no fix as of 2026-12-23"
+above is a statement with a date on it, and the whole argument for not acting is
+reachability plus the absence of an available fix. The moment Debian publishes a
+`+deb13u2` for either package, the build-time upgrade picks it up on the next
+build with no change to this repository — so the rows should be re-read after
+every deploy and deleted once they stop appearing.
 
 ## What the scanner does not tell us
 
@@ -120,20 +192,25 @@ is not a clean application.** Adding `pip-audit` / `npm audit` (or `osv-scanner`
 which covers both ecosystems in one pass) is on the backlog in `CLAUDE.md`,
 along with the note that the *gate* is a separate decision from the *report*.
 
-## Filling this in
+## Keeping this current
 
-The CVE columns are empty because ECR basic scanning does not report them in a
-form this repository has captured yet, and inventing plausible CVE numbers would
-be worse than leaving the cells blank. After the next push and re-scan:
+After each deploy, re-run the detail commands for the two families that still
+report, and reconcile:
 
 ```fish
-./infra/aws/scan_report.sh --detail sf2-api        <new-sha>
-./infra/aws/scan_report.sh --detail sf2-caddy      <new-sha>
-./infra/aws/scan_report.sh --detail sf2-grafana    <new-sha>
-./infra/aws/scan_report.sh --detail sf2-prometheus <new-sha>
-./infra/aws/scan_report.sh --detail sf2-web        <new-sha>
+./infra/aws/scan_report.sh <new-sha>                            # counts, all 14
+./infra/aws/scan_report.sh --detail sf2-api        <new-sha>    # Debian 13
+./infra/aws/scan_report.sh --detail sf2-prometheus <new-sha>    # busybox
 ```
 
-Paste each CVE into the matching row, drop any row whose finding the upgrade
-cleared, and update *Last reconciled*. If a row's package is no longer flagged,
-delete the row — this file should list what is true now, not a history.
+Delete any row whose finding no longer appears, add any new one with its
+evidence and reachability argument, and update *Last reconciled*. **This file
+should list what is true now, not a history.** caddy, grafana and web are not
+listed above because they report nothing; if they start reporting again, they get
+rows back.
+
+For a Debian row, the evidence is `apt-cache policy <pkg>` inside the built
+image after a fresh `apt-get update` — installed versus candidate. If a candidate
+is ever **newer** than what is installed, that is not a "no fix" row: it means the
+`apt-get upgrade` step is not doing its job, and that is a bug to fix rather than
+a finding to document.
