@@ -1,6 +1,7 @@
 """Refuse a GitHub OIDC trust policy that is wider than one branch.
 
-    python3 -I infra/aws/check_trust_policy.py infra/aws/gha-trust-policy.json
+    python3 -I infra/aws/check_trust_policy.py --kind push   infra/aws/gha-trust-policy.json
+    python3 -I infra/aws/check_trust_policy.py --kind deploy infra/aws/gha-deploy-trust-policy.json
 
 Run with -I so nothing on the host's PYTHONPATH can shadow an import. Python
 rather than bash-plus-jq for the same reason check_deploy_compose.py is: these
@@ -50,6 +51,23 @@ TWO MODES, because this file is run on two different things:
 
 A rendered document is told apart from a template by the presence of `__`, so a
 half-rendered policy cannot slip through the looser check.
+
+TWO ROLES, AND --kind IS MANDATORY. Step 4 adds a second role, because a job
+with `environment: production` gets a DIFFERENT subject from GitHub:
+
+    push role    repo:<o>@<id>/<r>@<id>:ref:refs/heads/deploy/aws-ec2
+    deploy role  repo:<o>@<id>/<r>@<id>:environment:production
+
+That is not a detail -- it is the reason there are two roles at all. A single
+role trusting both would be assumable from a plain branch push, which skips the
+manual approval the environment exists to require; and the branch-scoped push
+role cannot be used by an environment job even if someone tries.
+
+So the suffix is supplied by --kind, never inferred from the document. Inferring
+it would defeat the check whose whole job is to catch a CROSS-WIRED policy: a
+deploy role that trusts a branch ref would simply be "inferred" as a push policy
+and pass. With --kind, the caller states which role the file is for and the
+document has to agree.
 """
 import json
 import re
@@ -58,6 +76,7 @@ from pathlib import Path
 
 PROVIDER = "token.actions.githubusercontent.com"
 DEPLOY_BRANCH = "deploy/aws-ec2"
+ENVIRONMENT = "production"
 EXPECTED_AUD = "sts.amazonaws.com"
 
 # The one acceptable shape, in two strictnesses.
@@ -67,18 +86,38 @@ EXPECTED_AUD = "sts.amazonaws.com"
 # pass a check whose entire purpose is to reject one, and allowing `@` there
 # would let `owner@1/repo@2` be read as a name rather than as an id.
 _NAME = r"[A-Za-z0-9._\-]+"
-_REF = r":ref:refs/heads/" + re.escape(DEPLOY_BRANCH) + r"$"
 
-# Rendered: the ids must be digits. This is what AWS receives.
-SUB_RE = re.compile(r"^repo:" + _NAME + r"@[0-9]+/" + _NAME + r"@[0-9]+" + _REF)
+# What each role's subject ends with. The push role is scoped to a BRANCH; the
+# deploy role to a GitHub ENVIRONMENT, which is what carries the manual
+# approval. These are the literal claim suffixes GitHub mints.
+SUFFIX = {
+    "push": "ref:refs/heads/" + DEPLOY_BRANCH,
+    "deploy": "environment:" + ENVIRONMENT,
+}
 
-# Template: the ids may be the two exact placeholder tokens, and nothing else.
-# Spelling them out rather than accepting "anything with underscores" keeps a
-# typo'd placeholder -- which `render()` would leave in the document verbatim --
-# a failure here rather than an "Not authorized" in CI a day later.
-SUB_TEMPLATE_RE = re.compile(
-    r"^repo:" + _NAME + r"@__GITHUB_OWNER_ID__/" + _NAME + r"@__GITHUB_REPO_ID__" + _REF
-)
+# The two directions of being cross-wired, named so the diagnosis can say which
+# one happened rather than just "does not match".
+WRONG_KIND = {"push": "deploy", "deploy": "push"}
+
+
+def _sub_re(kind: str) -> re.Pattern[str]:
+    """Rendered: the ids must be digits. This is what AWS receives."""
+    tail = ":" + re.escape(SUFFIX[kind]) + r"$"
+    return re.compile(r"^repo:" + _NAME + r"@[0-9]+/" + _NAME + r"@[0-9]+" + tail)
+
+
+def _sub_template_re(kind: str) -> re.Pattern[str]:
+    """Template: the ids may be the two exact placeholder tokens, and nothing else.
+
+    Spelling them out rather than accepting "anything with underscores" keeps a
+    typo'd placeholder -- which `render()` would leave in the document verbatim
+    -- a failure here rather than an "Not authorized" in CI a day later.
+    """
+    tail = ":" + re.escape(SUFFIX[kind]) + r"$"
+    return re.compile(
+        r"^repo:" + _NAME + r"@__GITHUB_OWNER_ID__/" + _NAME
+        + r"@__GITHUB_REPO_ID__" + tail
+    )
 
 # Any condition operator that performs pattern matching. StringEquals is exact;
 # everything here is not, and a policy that uses one has to justify itself
@@ -89,8 +128,9 @@ FUZZY_OPERATORS = (
 )
 
 
-def check(doc: dict, expect_sub: str | None = None) -> list[str]:
+def check(doc: dict, kind: str, expect_sub: str | None = None) -> list[str]:
     fails: list[str] = []
+    sub_re, sub_template_re = _sub_re(kind), _sub_template_re(kind)
 
     statements = doc.get("Statement")
     if not isinstance(statements, list) or not statements:
@@ -164,10 +204,31 @@ def check(doc: dict, expect_sub: str | None = None) -> list[str]:
             # A template still holds placeholders; anything else is what AWS
             # will receive and is held to the digits.
             is_template = "__" in sub
-            pattern = SUB_TEMPLATE_RE if is_template else SUB_RE
+            pattern = sub_template_re if is_template else sub_re
             if not pattern.match(sub):
-                reason = "does not name the deploy branch"
-                if "*" in sub or "?" in sub:
+                reason = f"does not end with :{SUFFIX[kind]}"
+                # The cross-wiring cases first, because they are the ones a
+                # generic "does not match" would describe uselessly. A deploy
+                # role trusting a branch ref is assumable from a plain push,
+                # which bypasses the environment's manual approval entirely --
+                # the role would work, and the gate would be gone.
+                if sub.endswith(":" + SUFFIX[WRONG_KIND[kind]]):
+                    other = WRONG_KIND[kind]
+                    reason = (
+                        f"is the {other.upper()} role's subject on the {kind.upper()} "
+                        f"role's policy. "
+                        + (
+                            "An environment-scoped role that trusts a branch ref "
+                            "can be assumed by any push to that branch, with no "
+                            "manual approval -- the deployment gate would still "
+                            "appear in the UI and mean nothing"
+                            if kind == "deploy" else
+                            "A branch-scoped role that trusts the environment "
+                            "widens the image-push grant to every approved "
+                            "deployment job"
+                        )
+                    )
+                elif "*" in sub or "?" in sub:
                     reason = "contains a wildcard"
                 elif "refs/heads/main" in sub:
                     reason = "names main, which is the reference implementation and "\
@@ -186,7 +247,7 @@ def check(doc: dict, expect_sub: str | None = None) -> list[str]:
                     reason = "has an id that is not a run of digits"
                 fails.append(
                     f"{where}: sub is {sub!r}, which {reason}; expected exactly "
-                    f"repo:<owner>@<id>/<repo>@<id>:ref:refs/heads/{DEPLOY_BRANCH}"
+                    f"repo:<owner>@<id>/<repo>@<id>:{SUFFIX[kind]}"
                 )
 
             # The shape can be perfect and the ids still wrong. Only the live
@@ -217,6 +278,19 @@ def check(doc: dict, expect_sub: str | None = None) -> list[str]:
 
 def main() -> int:
     args = sys.argv[1:]
+    kind: str | None = None
+    if "--kind" in args:
+        i = args.index("--kind")
+        if i + 1 >= len(args):
+            sys.exit("--kind needs a value: push or deploy")
+        kind = args[i + 1]
+        del args[i:i + 2]
+    if kind not in SUFFIX:
+        sys.exit(
+            f"--kind is required and must be one of {sorted(SUFFIX)}; it is not "
+            f"inferred from the document, because inferring it would let a "
+            f"cross-wired policy be read as the kind it accidentally is"
+        )
     expect_sub: str | None = None
     if "--expect-sub" in args:
         i = args.index("--expect-sub")
@@ -236,7 +310,7 @@ def main() -> int:
     except json.JSONDecodeError as exc:
         sys.exit(f"{path} is not valid JSON: {exc}")
 
-    fails = check(doc, expect_sub)
+    fails = check(doc, kind, expect_sub)
     if fails:
         print(f"\n  {path}: {len(fails)} problem(s)\n")
         for f in fails:
@@ -245,9 +319,13 @@ def main() -> int:
         return 1
     mode = "template" if "__" in path.read_text() else "rendered"
     extra = ", matching the subject GitHub reports" if expect_sub else ""
+    scope = (
+        f"the {ENVIRONMENT} environment" if kind == "deploy"
+        else f"the {DEPLOY_BRANCH} branch"
+    )
     print(
-        f"  {path}: the trust policy admits one branch of one repository only "
-        f"({mode}, ID-qualified{extra})"
+        f"  {path}: the {kind} role's trust policy admits {scope} of one "
+        f"repository only ({mode}, ID-qualified{extra})"
     )
     return 0
 

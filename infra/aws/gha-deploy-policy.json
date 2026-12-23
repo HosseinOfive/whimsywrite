@@ -1,0 +1,37 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "UploadTheBundleForOneRelease",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::sf2-__AWS_ACCOUNT_ID__-us-east-1/deploy/*"
+    },
+    {
+      "Sid": "RunTheDeployScriptOnTheProjectInstanceOnly",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ec2:us-east-1:__AWS_ACCOUNT_ID__:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "ssm:resourceTag/Project": "sf2"
+        }
+      }
+    },
+    {
+      "Sid": "RunTheDeployScriptThroughRunShellScriptOnly",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ssm:us-east-1::document/AWS-RunShellScript"
+    },
+    {
+      "Sid": "ReadBackWhatTheCommandDid",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetCommandInvocation",
+        "ssm:ListCommandInvocations"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

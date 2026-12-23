@@ -61,11 +61,30 @@ jobs:
       - name: The spend-cap module has not drifted between its two copies
         run: ./scripts/check_cap_twins.sh
 
-      - name: The OIDC trust policy admits one branch of one repository
-        run: python3 -I infra/aws/check_trust_policy.py infra/aws/gha-trust-policy.json
+      # Both roles, each against its OWN expected subject. --kind is mandatory
+      # and is never inferred from the document: inferring it would let a
+      # cross-wired policy -- a deploy role trusting a branch ref, which a plain
+      # push could then assume with no approval -- be read as the kind it
+      # accidentally is, and pass.
+      - name: The push role's trust policy admits one branch of one repository
+        run: python3 -I infra/aws/check_trust_policy.py --kind push infra/aws/gha-trust-policy.json
+
+      - name: The deploy role's trust policy admits one environment only
+        run: python3 -I infra/aws/check_trust_policy.py --kind deploy infra/aws/gha-deploy-trust-policy.json
+
+      - name: Every inline IAM policy is least privilege
+        run: python3 -I infra/aws/check_iam_policies.py
 
       - name: The ECR lifecycle policy is within the limits AWS enforces
         run: ./infra/aws/check_lifecycle_policy.sh
+
+      - name: The S3 lifecycle configuration retains what the deployment needs
+        run: ./infra/aws/check_s3_lifecycle.sh
+
+      # The parameter list, .env.example and the rendered bundle must agree.
+      # Runs after the render step above, which produces deploy/docker-compose.yml.
+      - name: The production parameter list matches what the bundle interpolates
+        run: python3 -I infra/aws/check_params.py deploy/docker-compose.yml
 
       - name: Derive the build matrix
         id: matrix

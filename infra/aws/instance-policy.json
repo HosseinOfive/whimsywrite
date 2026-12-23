@@ -1,0 +1,72 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EcrLoginTokenCannotBeResourceScoped",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PullOurImagesOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "Resource": "arn:aws:ecr:us-east-1:__AWS_ACCOUNT_ID__:repository/sf2-*"
+    },
+    {
+      "Sid": "ReadThisDeploymentsParametersOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParametersByPath",
+        "ssm:GetParameters"
+      ],
+      "Resource": [
+        "arn:aws:ssm:us-east-1:__AWS_ACCOUNT_ID__:parameter/sf2/prod",
+        "arn:aws:ssm:us-east-1:__AWS_ACCOUNT_ID__:parameter/sf2/prod/*"
+      ]
+    },
+    {
+      "Sid": "DecryptSecureStringsOnlyWhenSsmIsAsking",
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "ssm.us-east-1.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "FetchTheBundleForARelease",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::sf2-__AWS_ACCOUNT_ID__-us-east-1/deploy/*"
+    },
+    {
+      "Sid": "WriteNightlyBackups",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::sf2-__AWS_ACCOUNT_ID__-us-east-1/backups/*"
+    },
+    {
+      "Sid": "ReadBackupsForTheRestoreDrill",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::sf2-__AWS_ACCOUNT_ID__-us-east-1/backups/*"
+    },
+    {
+      "Sid": "ListBackupsOnlyAndNotTheDeployPrefix",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::sf2-__AWS_ACCOUNT_ID__-us-east-1",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": "backups/*"
+        }
+      }
+    }
+  ]
+}
