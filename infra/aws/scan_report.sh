@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
 # What ECR's scanner found in the images a given commit pushed.
 #
-#   ./infra/aws/scan_report.sh                 the current HEAD commit
-#   ./infra/aws/scan_report.sh <40-hex-sha>    a specific pushed tag
-#   ./infra/aws/scan_report.sh --dry-run        print every command, run none
+#   ./infra/aws/scan_report.sh                      counts for the HEAD commit
+#   ./infra/aws/scan_report.sh <40-hex-sha>         counts for a pushed tag
+#   ./infra/aws/scan_report.sh --detail sf2-api     every CRITICAL and HIGH in one image
+#   ./infra/aws/scan_report.sh --dry-run            print every command, run none
+#
+# READ THE COUNTS BY BASE IMAGE, NOT BY IMAGE. The first real report came back
+# as 23 critical and 86 high across 14 images, which sounds like fourteen
+# problems and is not: the counts are IDENTICAL within each base-image family,
+# because the findings are in the base layer and nothing else. Ten Python
+# services at 2/5/6 are one `python:3.12-slim`, counted ten times. So --detail
+# takes ONE repository per family; running it on all fourteen would print the
+# same findings four times over.
 #
 # READ-ONLY BY CONSTRUCTION. The only AWS call it makes is
 # `ecr describe-image-scan-findings`, which reads a scan result that already
@@ -18,6 +27,16 @@
 # repository list from docker-compose.prod.yml also cannot drift from what is
 # actually deployed, the same reason ecr.sh derives its list rather than
 # carrying one.
+#
+# BASIC SCANNING DOES NOT REPORT A FIXED-IN VERSION. The repositories are
+# configured with `scanOnPush=true`, which is BASIC scanning: its findings carry
+# the CVE, the package and the installed version, and nothing about remediation.
+# Only ENHANCED scanning (Amazon Inspector, a registry-level setting, and not
+# free) returns `enhancedFindings[].packageVulnerabilityDetails
+# .vulnerablePackages[].fixedInVersion`. So --detail parses both shapes and, on
+# basic findings, prints `n/a (basic)` rather than "no fix" -- because "no fix"
+# is a claim about upstream, and reporting it for every row when the scanner
+# simply never said would be the most useful-looking lie this script could tell.
 #
 # WHAT A FINDING HERE MEANS. ECR basic scanning compares installed OS packages
 # against the Clair CVE database for the base image's distribution. Nearly
@@ -35,11 +54,17 @@ ROOT="$(cd "${HERE}/../.." && pwd)"
 COMPOSE_PROD="${ROOT}/docker-compose.prod.yml"
 
 DRY_RUN="no"
+DETAIL=""
 TAG=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) DRY_RUN="yes" ;;
-        -h|--help) sed -n '2,31p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --detail)
+            shift
+            DETAIL="${1:-}"
+            [[ -n "${DETAIL}" ]] || { echo "--detail takes a repository name, e.g. sf2-api" >&2; exit 2; }
+            ;;
+        -h|--help) sed -n '2,52p' "${BASH_SOURCE[0]}"; exit 0 ;;
         -*) echo "unknown argument: $1 (try --dry-run)" >&2; exit 2 ;;
         *)  TAG="$1" ;;
     esac
@@ -72,6 +97,120 @@ DECLARED="$(grep -cE '^[[:space:]]+image: \$\{ECR_REGISTRY\}/' "${COMPOSE_PROD}"
 if [[ "${#REPOS[@]}" -ne "${DECLARED}" ]]; then
     echo "REFUSING: ${COMPOSE_PROD} declares ${DECLARED} ECR images but ${#REPOS[@]} unique names." >&2
     exit 1
+fi
+
+# ── --detail: one repository, every CRITICAL and HIGH ────────────────────────
+if [[ -n "${DETAIL}" ]]; then
+    # Refuse a name the deployment does not contain. A typo would otherwise
+    # come back as RepositoryNotFoundException and read as "nothing to report".
+    found="no"
+    for repo in "${REPOS[@]}"; do
+        [[ "${repo}" == "${DETAIL}" ]] && found="yes"
+    done
+    if [[ "${found}" == "no" ]]; then
+        echo "REFUSING: '${DETAIL}' is not one of the images this deployment runs." >&2
+        printf '          known: %s\n' "${REPOS[*]}" >&2
+        exit 2
+    fi
+
+    echo
+    echo "  repository ${DETAIL}"
+    echo "  tag        ${TAG}"
+    echo "  region     ${REGION}"
+    echo
+
+    if [[ "${DRY_RUN}" == "yes" ]]; then
+        printf '      aws ecr describe-image-scan-findings --region %s --repository-name %s --image-id imageTag=%s --max-results 1000\n' \
+            "${REGION}" "${DETAIL}" "${TAG}"
+        echo
+        echo "  Nothing above was executed."
+        exit 0
+    fi
+
+    rc=0
+    body="$(aws ecr describe-image-scan-findings \
+                --region "${REGION}" \
+                --repository-name "${DETAIL}" \
+                --image-id "imageTag=${TAG}" \
+                --max-results 1000 \
+                --output json 2>&1)" || rc=$?
+    if [[ ${rc} -ne 0 ]]; then
+        echo "  no readable scan for ${DETAIL}:${TAG}" >&2
+        echo "${body}" | tail -2 >&2
+        exit 1
+    fi
+
+    status="$(jq -r '.imageScanStatus.status // "UNKNOWN"' <<<"${body}")"
+    if [[ "${status}" != "COMPLETE" ]]; then
+        echo "  scan status ${status} -- no findings to list yet."
+        exit 0
+    fi
+
+    # Two shapes, because two scanners. `findings[]` is basic (Clair), whose
+    # attributes are a key/value list and which never carries a fix.
+    # `enhancedFindings[]` is Inspector, which does. Whichever is present is
+    # normalised to the same five columns.
+    rows="$(jq -r '
+        # Both live UNDER .imageScanFindings, beside findingSeverityCounts --
+        # which the summary mode above already reads from there. The first
+        # version of this filter looked at the top level and returned nothing,
+        # printing "no CRITICAL or HIGH findings" for an image with five.
+        .imageScanFindings as $r
+        | def basic:
+          ($r.findings // [])[]
+          | select(.severity == "CRITICAL" or .severity == "HIGH")
+          | ( (.attributes // []) | map({(.key): .value}) | add // {} ) as $a
+          | [ .severity, .name,
+              ($a.package_name    // "?"),
+              ($a.package_version // "?"),
+              "n/a (basic)" ];
+        def enhanced:
+          ($r.enhancedFindings // [])[]
+          | select(.severity == "CRITICAL" or .severity == "HIGH")
+          | . as $f
+          | ($f.packageVulnerabilityDetails.vulnerablePackages // [{}])[]
+          | [ $f.severity,
+              ($f.packageVulnerabilityDetails.vulnerabilityId // $f.title // "?"),
+              (.name           // "?"),
+              (.version        // "?"),
+              (.fixedInVersion // "no fix") ];
+        [ basic ] + [ enhanced ]
+        | sort_by(.[0] == "HIGH", .[2], .[1])
+        | .[] | @tsv
+    ' <<<"${body}")"
+
+    if [[ -z "${rows}" ]]; then
+        echo "  no CRITICAL or HIGH findings."
+        exit 0
+    fi
+
+    printf '  %-9s %-20s %-26s %-22s %s\n' "SEVERITY" "CVE" "PACKAGE" "INSTALLED" "FIXED IN"
+    printf '  %-9s %-20s %-26s %-22s %s\n' \
+        "---------" "--------------------" "--------------------------" "----------------------" "--------"
+    while IFS=$'\t' read -r sev cve pkg ver fix; do
+        printf '  %-9s %-20s %-26s %-22s %s\n' "${sev}" "${cve}" "${pkg}" "${ver}" "${fix}"
+    done <<<"${rows}"
+
+    echo
+    echo "  ------------------------------------------------------------------------"
+    printf '  %s CRITICAL, %s HIGH, across %s distinct package(s).\n' \
+        "$(grep -c '^CRITICAL' <<<"${rows}" || true)" \
+        "$(grep -c '^HIGH' <<<"${rows}" || true)" \
+        "$(cut -f3 <<<"${rows}" | sort -u | wc -l | tr -d ' ')"
+    echo
+    echo "  Packages, worst first:"
+    cut -f1,3 <<<"${rows}" | sort | uniq -c | sort -rn \
+        | sed -e 's/^/    /' -e 's/\t/  /'
+    echo
+    echo "  FIXED IN reads 'n/a (basic)' because scanOnPush is BASIC scanning,"
+    echo "  which reports the CVE and the installed version but says nothing"
+    echo "  about remediation. That is a gap in the scanner, NOT evidence that no"
+    echo "  fix exists -- check the distribution tracker for each package, or"
+    echo "  simply rebuild on a newer base tag and re-scan, which is the fix for"
+    echo "  an OS-package finding either way."
+    echo "  ------------------------------------------------------------------------"
+    echo
+    exit 0
 fi
 
 echo

@@ -556,4 +556,19 @@ than a fix.
   constraint added to existing rows) — none of which can be made idempotent by
   construction. **At that point add the ledger, don't weaken the guard.**
 
+- **Nothing scans the dependencies.** ECR basic scanning (`scanOnPush`) compares
+  installed OS packages against the Clair CVE database for the base image's
+  distribution and **stops there** — it does not look at `requirements.txt` or
+  `package-lock.json`. So the 23 critical / 86 high the first scan reported are
+  entirely Debian and Alpine packages, and a clean report would say the base
+  images are current while telling us nothing about `fastapi`, `langgraph`,
+  `a2a-sdk`, `next` or anything else we actually chose. Add `pip-audit` across
+  the ten Python requirements files and `npm audit` (or `osv-scanner`, which
+  covers both ecosystems in one pass and would avoid ten separate pip-audit
+  invocations) to the `verify` job. **Decide the gate separately from the
+  report**: this project's `scan_report.sh` deliberately exits 0 whatever it
+  finds, and a dependency scanner that fails the build on a transitive advisory
+  with no fix available would block deploys for something nobody can act on. The
+  likely shape is report-always, fail only on a CRITICAL with a fix.
+
 **Not on the backlog, and deliberately so:** "restore the spec's story constants". `SEGMENT_WORDS` 60–90, delta 12–25 and `ENDING_WORDS` 120–180 are the shipped values, not loosened test values. At the 60 chars/s reveal a 150–200-word segment takes ~17s to finish appearing and a 300–400-word ending ~35s, and at a delta of 5–15 a free 10-turn story almost always ends on `turn_limit` before reaching progress 100. The full reasoning is beside the constants in `mcp_servers/story_tools/main.py`. Changing them is a product decision about pacing, not a cleanup.
